@@ -3,8 +3,12 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
+from db_constants import migrate
+from scrapy_spider.items import ScpDetailItem
 from scrapy_spider.links import child_links, extra_page_urls, normalize_link
+from scrapy_spider.page_meta import object_class_from_tags, parse_created_at, parse_rating
 from scrapy_spider.pipelines import upsert_category, upsert_detail
 from scrapy_spider.spiders.constants import DATA_TYPE
 from scrapy_spider.spiders.parse import parse_html
@@ -181,42 +185,104 @@ class ParseTests(unittest.TestCase):
         os.close(fd)
         try:
             con = sqlite3.connect(path)
-            con.execute(
-                '''CREATE TABLE scps(
-                    _id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    _index INTEGER NOT NULL,
-                    title TEXT NOT NULL,
-                    link TEXT NOT NULL,
-                    scp_type INTEGER NOT NULL,
-                    author TEXT,
-                    created_time TEXT,
-                    sub_scp_type TEXT)'''
-            )
-            con.execute("CREATE UNIQUE INDEX idx_scps_link_type ON scps(link, scp_type)")
-            con.execute(
-                '''CREATE TABLE scp_detail(
-                    link TEXT PRIMARY KEY,
-                    not_found INTEGER,
-                    detail TEXT,
-                    tags TEXT)'''
-            )
+            migrate(con)
             item = parse_html(TALE_HTML, DATA_TYPE["tales-by-page-name"])[0]
-            self.assertTrue(upsert_category(con.cursor(), item))
+            self.assertTrue(upsert_category(con.cursor(), item, updated_at=100))
             item["title"] = "火之洗礼-修订"
-            upsert_category(con.cursor(), item)
-            row = con.execute("SELECT title, author, COUNT(*) FROM scps").fetchone()
+            upsert_category(con.cursor(), item, updated_at=200)
+            row = con.execute(
+                "SELECT title, author, created_at, COUNT(*) FROM scps"
+            ).fetchone()
             self.assertEqual(row[0], "火之洗礼-修订")
             self.assertEqual(row[1], "ahshow")
-            self.assertEqual(row[2], 1)
-            from scrapy_spider.items import ScpDetailItem
-            upsert_detail(con.cursor(), ScpDetailItem(
-                link="/a-baptism-of-fire", detail="<p>第一行\n第二行</p>", not_found=0, tags="tale"
-            ))
-            detail = con.execute("SELECT detail FROM scp_detail").fetchone()[0]
-            self.assertIn("\n", detail)
+            self.assertEqual(
+                row[2],
+                int(datetime(2026, 6, 21, 15, 0, tzinfo=timezone.utc).timestamp()),
+            )
+            self.assertEqual(row[3], 1)
+            detail_html = "<p>第一行\n第二行</p>"
+            upsert_detail(
+                con.cursor(),
+                con.cursor(),
+                ScpDetailItem(
+                    link="/a-baptism-of-fire",
+                    detail=detail_html,
+                    not_found=0,
+                    tags="tale,euclid",
+                    rating=12,
+                ),
+                updated_at=300,
+            )
+            stored = con.execute("SELECT detail FROM scp_detail").fetchone()[0]
+            self.assertIn("\n", stored)
+            listed = con.execute(
+                "SELECT rating, object_class, tags, snippet FROM scps"
+            ).fetchone()
+            self.assertEqual(listed, (12, "euclid", "tale,euclid", "第一行 第二行"))
+            tags = [row[0] for row in con.execute("SELECT tag FROM scp_tag ORDER BY tag")]
+            self.assertEqual(tags, ["euclid", "tale"])
+            found = con.execute(
+                "SELECT title FROM scps_fts WHERE scps_fts MATCH '\"火之洗礼\"'"
+            ).fetchone()
+            self.assertEqual(found[0], "火之洗礼-修订")
+            from scrapy_spider.items import ScpBaseItem
+            upsert_detail(
+                con.cursor(),
+                con.cursor(),
+                ScpDetailItem(
+                    link="/scp-early",
+                    detail="<p>早到的正文</p>",
+                    not_found=0,
+                    tags="keter",
+                    rating=-3,
+                ),
+                updated_at=50,
+            )
+            upsert_category(
+                con.cursor(),
+                ScpBaseItem(
+                    index=1, link="/scp-early", title="早", scp_type=1,
+                    sub_scp_type="", author="", created_time="",
+                ),
+                updated_at=40,
+            )
+            early = con.execute(
+                "SELECT rating, object_class FROM scps WHERE link = '/scp-early'"
+            ).fetchone()
+            self.assertEqual(early, (-3, "keter"))
             con.close()
         finally:
             os.remove(path)
+
+    def test_migrate_indexes_existing_rows(self):
+        con = sqlite3.connect(":memory:")
+        con.execute(
+            '''CREATE TABLE scps(
+                _id INTEGER PRIMARY KEY AUTOINCREMENT,
+                _index INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                link TEXT NOT NULL,
+                scp_type INTEGER NOT NULL)'''
+        )
+        con.execute(
+            "INSERT INTO scps (_index, title, link, scp_type) VALUES (999, 'SCP-999 - 痒痒怪', '/scp-999', 1)"
+        )
+        migrate(con)
+        found = con.execute(
+            "SELECT title FROM scps_fts WHERE scps_fts MATCH '\"痒痒怪\"'"
+        ).fetchone()
+        self.assertEqual(found[0], "SCP-999 - 痒痒怪")
+        columns = {row[1] for row in con.execute("PRAGMA table_info(scps)")}
+        self.assertIn("rating", columns)
+        self.assertIn("created_at", columns)
+
+    def test_page_meta_helpers(self):
+        self.assertIsNone(parse_created_at(""))
+        self.assertEqual(object_class_from_tags("原创,Euclid,scp"), "euclid")
+        self.assertIsNone(object_class_from_tags("动物,原创"))
+        html = '<div class="page-rate-widget-box"><span class="number prw1">+251</span></div>'
+        self.assertEqual(parse_rating(html), 251)
+        self.assertEqual(parse_rating('<span class="number">+9</span>'), None)
 
 
 if __name__ == "__main__":

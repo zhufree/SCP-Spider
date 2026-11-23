@@ -6,6 +6,7 @@ import scrapy
 
 from ..items import ScpBaseItem, ScpDetailItem
 from ..links import child_links, extra_page_urls, normalize_link, page_number
+from ..page_meta import parse_rating
 from .constants import (
     CN_SERIES_PROBE_MAX,
     DATA_TYPE,
@@ -219,13 +220,7 @@ class ScpDetailSpider(scrapy.Spider):
             self.logger.warning("no page-content on %s", link)
             return
         html = content.get()
-        tags = response.css("div.page-tags a::text").getall()
-        yield ScpDetailItem(
-            link=link,
-            detail=html,
-            not_found=0,
-            tags=",".join(tag.strip() for tag in tags if tag.strip()),
-        )
+        yield _detail_item(response, link, html)
         for child in child_links(link, html):
             yield scrapy.Request(
                 URL_BASE + child,
@@ -259,7 +254,7 @@ class ScpDetailSpider(scrapy.Spider):
             author="",
             created_time="",
         )
-        yield ScpDetailItem(link=link, detail=html, not_found=0, tags="")
+        yield _detail_item(response, link, html)
         for child in child_links(parent, html):
             if child == link:
                 continue
@@ -289,6 +284,17 @@ class ScpOffsetSpider(scrapy.Spider):
 
     def parse(self, response):
         yield from ScpDetailSpider.parse_child(self, response)
+
+
+def _detail_item(response, link, html):
+    tags = response.css("div.page-tags a::text").getall()
+    return ScpDetailItem(
+        link=link,
+        detail=html,
+        not_found=0,
+        tags=",".join(tag.strip() for tag in tags if tag.strip()),
+        rating=parse_rating(response.text),
+    )
 
 
 def emit_catalog(response):
