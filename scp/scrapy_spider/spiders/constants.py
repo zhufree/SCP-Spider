@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
-import db_constants
 
 HEADERS = {
     "User-Agent": "SCP-Spider/1.0 (personal archive; low rate)",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
 }
 
-CATE_DB_NAME = db_constants.CATE_DB_NAME
-DETAIL_DB_NAME = db_constants.DETAIL_DB_NAME
-TEST_DB_NAME = db_constants.TEST_DB_NAME
-
 URL_BASE = "https://scp-wiki-cn.wikidot.com"
 
 # Stop probing further series pages after this many, even if none 404.
 SERIES_PROBE_MAX = 30
 CN_SERIES_PROBE_MAX = 20
+
+# Verified international indexes whose lists replace their hub links.
+INTERNATIONAL_JOKE_INDEX = "/joke-scps-jp"
+INTERNATIONAL_EXPLAINED_INDEX = "/scp-jp-ex"
 
 DATA_TYPE = {
     "scp-series": 1,

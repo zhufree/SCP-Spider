@@ -4,11 +4,10 @@ import re
 from datetime import datetime, timezone
 
 # Wikidot list cells look like "21 Jun 2026 15:00". Stored timestamps are UTC.
-_TIME_FORMATS = (
-    "%d %b %Y %H:%M",
-    "%d %b %Y, %H:%M",
-    "%Y-%m-%d %H:%M",
-)
+_MONTHS = {month: index for index, month in enumerate(
+    "jan feb mar apr may jun jul aug sep oct nov dec".split(), 1
+)}
+_ENGLISH_DATE = re.compile(r"(\d{1,2})\s+([a-z]{3})\s+(\d{4}),?\s+(\d{2}:\d{2})", re.I)
 
 # First match wins. Tags on the CN wiki are usually the English class name.
 OBJECT_CLASSES = (
@@ -38,13 +37,14 @@ def parse_created_at(text):
     text = (text or "").strip()
     if not text:
         return None
-    for fmt in _TIME_FORMATS:
-        try:
-            parsed = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-        return int(parsed.timestamp())
-    return None
+    match = _ENGLISH_DATE.fullmatch(text)
+    if match:
+        day, month, year, clock = match.groups()
+        text = f"{year}-{_MONTHS.get(month.lower(), 0):02d}-{day.zfill(2)} {clock}"
+    try:
+        return int(datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+    except ValueError:
+        return None
 
 
 def split_tags(tags):

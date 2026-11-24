@@ -17,6 +17,12 @@ CONCURRENT_REQUESTS_PER_IP = 2
 DOWNLOAD_DELAY = 0.3
 DOWNLOAD_TIMEOUT = 60
 RETRY_TIMES = 3
+DOWNLOADER_MIDDLEWARES = {
+    "scrapy.downloadermiddlewares.retry.RetryMiddleware": None,
+    "scrapy_spider.middlewares.RetryAfterMiddleware": 550,
+}
+REDIRECT_ENABLED = False
+METAREFRESH_ENABLED = False
 LOG_LEVEL = "INFO"
 
 COOKIES_ENABLED = False

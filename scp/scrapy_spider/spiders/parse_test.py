@@ -4,8 +4,10 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 
-from db_constants import migrate
+from export import export_release
+from work_schema import migrate_work
 from scrapy_spider.items import ScpDetailItem
 from scrapy_spider.links import child_links, extra_page_urls, normalize_link
 from scrapy_spider.page_meta import object_class_from_tags, parse_created_at, parse_rating
@@ -98,6 +100,7 @@ INTL_HTML = """
   <div id="wiki-tab-0-1">
     <h1>故事</h1>
     <div class="list-pages-box"><ul><li><a href="/id-tale">一篇故事</a></li></ul></div>
+    <div class="collapsible-block"><ul><li><a href="/hidden-tale">折叠故事</a></li></ul></div>
   </div>
 </div>
 """
@@ -122,6 +125,16 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([item["link"] for item in lost], ["/scp-l001"])
         cn = parse_html(CN_HTML, DATA_TYPE["scp-series-cn"])
         self.assertEqual([item["link"] for item in cn], ["/scp-cn-4000", "/scp-cn-4900"])
+
+    def test_series_and_joke_catalogs_accept_bare_page_slugs(self):
+        fixtures = Path(__file__).resolve().parents[2] / "fixtures"
+        for fixture, catalog, link in (
+            ("scp-series-cn-relative.html", "scp-series-cn", "/scp-cn-1064"),
+            ("joke-scps-relative.html", "joke-scps", "/taboo-j"),
+        ):
+            with self.subTest(catalog=catalog):
+                body = (fixtures / fixture).read_text(encoding="utf-8")
+                self.assertEqual([row["link"] for row in parse_html(body, DATA_TYPE[catalog])], [link])
 
     def test_tale_keeps_author_and_time(self):
         items = parse_html(TALE_HTML, DATA_TYPE["tales-by-page-name"], page_index=2)
@@ -148,6 +161,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(items[0]["sub_scp_type"], "俄国分部-series")
         self.assertEqual(items[1]["link"], "/id-tale")
         self.assertEqual(items[1]["sub_scp_type"], "印尼分部-tale")
+        self.assertEqual((items[2]["link"], items[2]["sub_scp_type"]), ("/hidden-tale", "印尼分部-tale"))
 
     def test_wander_library_links(self):
         items = parse_html(WANDER_LIBRARY_HTML, DATA_TYPE["wander-cn"])
@@ -185,13 +199,13 @@ class ParseTests(unittest.TestCase):
         os.close(fd)
         try:
             con = sqlite3.connect(path)
-            migrate(con)
+            migrate_work(con)
             item = parse_html(TALE_HTML, DATA_TYPE["tales-by-page-name"])[0]
-            self.assertTrue(upsert_category(con.cursor(), item, updated_at=100))
+            self.assertTrue(upsert_category(con, item, 1, 100))
             item["title"] = "火之洗礼-修订"
-            upsert_category(con.cursor(), item, updated_at=200)
+            upsert_category(con, item, 2, 200)
             row = con.execute(
-                "SELECT title, author, created_at, COUNT(*) FROM scps"
+                "SELECT title, author, created_at, COUNT(*) FROM catalog_entry"
             ).fetchone()
             self.assertEqual(row[0], "火之洗礼-修订")
             self.assertEqual(row[1], "ahshow")
@@ -202,8 +216,7 @@ class ParseTests(unittest.TestCase):
             self.assertEqual(row[3], 1)
             detail_html = "<p>第一行\n第二行</p>"
             upsert_detail(
-                con.cursor(),
-                con.cursor(),
+                con,
                 ScpDetailItem(
                     link="/a-baptism-of-fire",
                     detail=detail_html,
@@ -211,24 +224,15 @@ class ParseTests(unittest.TestCase):
                     tags="tale,euclid",
                     rating=12,
                 ),
-                updated_at=300,
+                now=300,
             )
-            stored = con.execute("SELECT detail FROM scp_detail").fetchone()[0]
+            stored = con.execute("SELECT detail FROM page").fetchone()[0]
             self.assertIn("\n", stored)
-            listed = con.execute(
-                "SELECT rating, object_class, tags, snippet FROM scps"
-            ).fetchone()
-            self.assertEqual(listed, (12, "euclid", "tale,euclid", "第一行 第二行"))
-            tags = [row[0] for row in con.execute("SELECT tag FROM scp_tag ORDER BY tag")]
+            tags = [row[0] for row in con.execute("SELECT tag FROM page_tag ORDER BY tag")]
             self.assertEqual(tags, ["euclid", "tale"])
-            found = con.execute(
-                "SELECT title FROM scps_fts WHERE scps_fts MATCH '\"火之洗礼\"'"
-            ).fetchone()
-            self.assertEqual(found[0], "火之洗礼-修订")
             from scrapy_spider.items import ScpBaseItem
             upsert_detail(
-                con.cursor(),
-                con.cursor(),
+                con,
                 ScpDetailItem(
                     link="/scp-early",
                     detail="<p>早到的正文</p>",
@@ -236,45 +240,46 @@ class ParseTests(unittest.TestCase):
                     tags="keter",
                     rating=-3,
                 ),
-                updated_at=50,
+                now=50,
             )
             upsert_category(
-                con.cursor(),
+                con,
                 ScpBaseItem(
-                    index=1, link="/scp-early", title="早", scp_type=1,
+                    index=1, link="/scp-early", title="早", scp_type=3,
                     sub_scp_type="", author="", created_time="",
                 ),
-                updated_at=40,
+                2, 40,
             )
-            early = con.execute(
-                "SELECT rating, object_class FROM scps WHERE link = '/scp-early'"
-            ).fetchone()
-            self.assertEqual(early, (-3, "keter"))
+            con.commit()
+            with tempfile.TemporaryDirectory() as directory:
+                category = os.path.join(directory, 'category.db')
+                export_release(path, category, os.path.join(directory, 'detail.db'))
+                with sqlite3.connect(category) as released:
+                    listed = released.execute("SELECT rating, object_class, tags, snippet FROM scp_page WHERE link='/a-baptism-of-fire'").fetchone()
+                    self.assertEqual(listed, (12, "euclid", "tale,euclid", "第一行 第二行"))
+                    early = released.execute("SELECT rating, object_class FROM scp_page WHERE link='/scp-early'").fetchone()
+                    self.assertEqual(early, (-3, "keter"))
             con.close()
         finally:
             os.remove(path)
 
     def test_migrate_indexes_existing_rows(self):
-        con = sqlite3.connect(":memory:")
-        con.execute(
+        with tempfile.TemporaryDirectory() as directory:
+            category = os.path.join(directory, 'old.db')
+            with sqlite3.connect(category) as old:
+                old.execute(
             '''CREATE TABLE scps(
                 _id INTEGER PRIMARY KEY AUTOINCREMENT,
                 _index INTEGER NOT NULL,
                 title TEXT NOT NULL,
                 link TEXT NOT NULL,
                 scp_type INTEGER NOT NULL)'''
-        )
-        con.execute(
-            "INSERT INTO scps (_index, title, link, scp_type) VALUES (999, 'SCP-999 - 痒痒怪', '/scp-999', 1)"
-        )
-        migrate(con)
-        found = con.execute(
-            "SELECT title FROM scps_fts WHERE scps_fts MATCH '\"痒痒怪\"'"
-        ).fetchone()
-        self.assertEqual(found[0], "SCP-999 - 痒痒怪")
-        columns = {row[1] for row in con.execute("PRAGMA table_info(scps)")}
-        self.assertIn("rating", columns)
-        self.assertIn("created_at", columns)
+                )
+                old.execute("INSERT INTO scps (_index, title, link, scp_type) VALUES (999, 'SCP-999 - 痒痒怪', '/scp-999', 1)")
+            with sqlite3.connect(':memory:') as work:
+                migrate_work(work, category)
+                found = work.execute("SELECT title, created_at FROM catalog_entry WHERE link='/scp-999'").fetchone()
+                self.assertEqual(found, ("SCP-999 - 痒痒怪", None))
 
     def test_page_meta_helpers(self):
         self.assertIsNone(parse_created_at(""))

@@ -1,0 +1,7 @@
+Scrapy==2.8.0
+# Scrapy 2.8 calls Twisted's legacy reactor signal handler for graceful SIGINT.
+Twisted==22.10.0
+# Keep the TLS bindings compatible with this Scrapy and Twisted stack.
+pyOpenSSL==23.1.1
+lxml==4.9.2
+pyquery==2.0.0

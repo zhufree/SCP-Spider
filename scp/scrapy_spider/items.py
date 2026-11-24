@@ -10,6 +10,7 @@ class ScpBaseItem(scrapy.Item):
     sub_scp_type = scrapy.Field()
     author = scrapy.Field()
     created_time = scrapy.Field()
+    source = scrapy.Field()
 
 
 class ScpTagItem(scrapy.Item):
@@ -25,3 +26,8 @@ class ScpDetailItem(scrapy.Item):
     tags = scrapy.Field()
     rating = scrapy.Field()
     download_type = scrapy.Field()
+    http_status = scrapy.Field()
+    fetch_status = scrapy.Field()
+    children = scrapy.Field()
+    title = scrapy.Field()
+    kind = scrapy.Field()

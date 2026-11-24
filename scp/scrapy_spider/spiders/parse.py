@@ -12,22 +12,29 @@ from pyquery import PyQuery as pq
 _HTML_PARSER = HTMLParser(recover=True, encoding="utf-8")
 
 from ..items import ScpBaseItem
+from ..contract import INTERNATIONAL_BRANCH_LABELS, LETTER_LIST, letter_group
+from ..page_meta import parse_created_at
 from ..links import (
-    CN_SERIES_LINK,
-    LOST_SERIES_LINK,
-    SERIES_LINK,
-    normalize_link,
+    MAX_EXTRA_PAGES,
+    canonical_link,
+    series_index,
 )
-from .constants import DATA_TYPE, REPORT_SUBTYPES
+from .constants import (
+    DATA_TYPE,
+    INTERNATIONAL_EXPLAINED_INDEX,
+    INTERNATIONAL_JOKE_INDEX,
+    REPORT_SUBTYPES,
+)
 
 logger = logging.getLogger(__name__)
 
-LETTER_LIST = [
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
-    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0-9",
-]
 CONTEST_HINT = re.compile(r"竞赛|contest", re.I)
 SKIP_PATH_PREFIXES = ("/system:", "/forum", "/javascript")
+BARE_PAGE_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]*", re.I | re.ASCII)
+INTERNATIONAL_SERIES_INDEX = re.compile(r"/scp-series-([a-z]{2,})(?:-\d+)?")
+# Reserve space at each international hub row for its index pages and entries.
+INTERNATIONAL_INDEX_PAGE_SIZE = 10000
+INTERNATIONAL_ROW_STRIDE = MAX_EXTRA_PAGES * INTERNATIONAL_INDEX_PAGE_SIZE
 
 
 def parse_html(pq_doc, scp_type, page_index=1):
@@ -35,7 +42,7 @@ def parse_html(pq_doc, scp_type, page_index=1):
     if scp_type <= DATA_TYPE["scp-series-cn"]:
         return parse_series_html(pq_doc, scp_type)
     if DATA_TYPE["scp-series-cn"] < scp_type <= DATA_TYPE["scp-ex-cn"]:
-        return parse_joke_and_ex_html(pq_doc, scp_type)
+        return parse_joke_and_ex_html(pq_doc, scp_type, page_index)
     if DATA_TYPE["scp-ex-cn"] < scp_type <= DATA_TYPE["tales-cn-by-page-name"]:
         return parse_tale_html(pq_doc, scp_type, page_index)
     if DATA_TYPE["canon-hub"] <= scp_type <= DATA_TYPE["canon-hub-cn"]:
@@ -59,8 +66,8 @@ def parse_html(pq_doc, scp_type, page_index=1):
     return []
 
 
-def _item(title, link, scp_type, index, sub_scp_type="", author="", created_time=""):
-    link = normalize_link(link)
+def _item(title, link, scp_type, index, sub_scp_type="", author=None, created_time=None):
+    link = canonical_link(link)
     if not link or _skipped_path(link):
         return None
     title = (title or "").strip() or link
@@ -70,8 +77,8 @@ def _item(title, link, scp_type, index, sub_scp_type="", author="", created_time
         scp_type=scp_type,
         sub_scp_type=sub_scp_type or "",
         index=index,
-        author=author or "",
-        created_time=created_time or "",
+        author=author,
+        created_time=created_time,
     )
 
 
@@ -91,12 +98,11 @@ def _skipped_path(link):
     }
 
 
-def _series_index(link, scp_type):
-    if scp_type == DATA_TYPE["scp-series-cn"]:
-        match = CN_SERIES_LINK.match(link)
-        return int(match.group(1)) if match else None
-    match = SERIES_LINK.match(link) or LOST_SERIES_LINK.match(link)
-    return int(match.group(1)) if match else None
+def _catalog_page_link(href):
+    href = (href or "").strip()
+    if BARE_PAGE_SLUG.fullmatch(href):
+        href = "/" + href
+    return canonical_link(href)
 
 
 def parse_series_html(pq_doc, scp_type):
@@ -104,8 +110,8 @@ def parse_series_html(pq_doc, scp_type):
     items = []
     seen = set()
     for anchor in pq_doc("#page-content ul li a").items():
-        link = normalize_link(anchor.attr("href"))
-        index = _series_index(link, scp_type)
+        link = _catalog_page_link(anchor.attr("href"))
+        index = series_index(link, scp_type)
         if index is None:
             if link:
                 logger.debug("skip non-series link %s", link)
@@ -119,15 +125,15 @@ def parse_series_html(pq_doc, scp_type):
     return items
 
 
-def parse_joke_and_ex_html(pq_doc, scp_type):
+def parse_joke_and_ex_html(pq_doc, scp_type, page_index=1):
     items = []
     seen = set()
     for index, li in enumerate(pq_doc("div.content-panel>ul>li").items()):
-        link = li("a").attr("href")
+        link = _catalog_page_link(li("a").attr("href"))
         if not link or link in seen:
             continue
-        seen.add(normalize_link(link))
-        row = _item(li.text(), link, scp_type, index)
+        seen.add(link)
+        row = _item(li.text(), link, scp_type, (page_index - 1) * 100000 + index)
         if row is not None:
             items.append(row)
     return items
@@ -141,7 +147,9 @@ def parse_tale_html(pq_doc, scp_type, page_index=1):
         sub_type = heading if heading else (
             LETTER_LIST[section_index] if section_index < len(LETTER_LIST) else str(section_index)
         )
-        letter_index = LETTER_LIST.index(sub_type) if sub_type in LETTER_LIST else section_index
+        if sub_type not in LETTER_LIST:
+            raise ValueError(f"Unexpected tale group: {sub_type!r}")
+        letter_index = LETTER_LIST.index(sub_type)
         local = 0
         for row in section("div.list-pages-box tr").items():
             cells = list(row("td").items())
@@ -150,8 +158,8 @@ def parse_tale_html(pq_doc, scp_type, page_index=1):
             link = cells[0]("a").attr("href")
             if not link:
                 continue
-            author = cells[1].text().strip() if len(cells) > 1 else ""
-            created = cells[2].text().strip() if len(cells) > 2 else ""
+            author = cells[1].text().strip() if len(cells) > 1 else None
+            created = cells[2][0].text_content() if len(cells) > 2 else None
             index = letter_index * 1000000 + page_index * 10000 + local
             item = _item(
                 cells[0].text(), link, scp_type, index, sub_type, author, created
@@ -231,7 +239,7 @@ def parse_art_html(pq_doc, page_index=1):
 
 
 def _contest_candidate(title, link):
-    path = normalize_link(link)
+    path = canonical_link(link)
     if not path:
         return False
     slug = path.rsplit("/", 1)[-1]
@@ -283,7 +291,9 @@ def _parse_wander_books(pq_doc, scp_type, books):
     tabs = list(pq_doc("div.yui-content > div").items())
     if not tabs:
         for index, anchor in enumerate(books):
-            row = _item(anchor("span.title").text() or anchor.text(), anchor.attr("href"), scp_type, index, "")
+            link = canonical_link(anchor.attr("href"))
+            row = _item(anchor("span.title").text() or anchor.text(), link, scp_type, index,
+                        letter_group(link.split(":")[-1]))
             if row is not None:
                 items.append(row)
         return items
@@ -308,7 +318,7 @@ def _parse_wander_links(pq_doc, scp_type, page_index):
     items = []
     seen = set()
     for anchor in pq_doc("#page-content a").items():
-        link = normalize_link(anchor.attr("href"))
+        link = canonical_link(anchor.attr("href"))
         if not link or not link.startswith("/wanderers:"):
             continue
         if link in (
@@ -318,7 +328,8 @@ def _parse_wander_links(pq_doc, scp_type, page_index):
             "/wanderers:start",
         ):
             continue
-        row = _item(anchor.text(), link, scp_type, page_index * 100000 + len(items))
+        row = _item(anchor.text(), link, scp_type, page_index * 100000 + len(items),
+                    letter_group(link.split(":")[-1]))
         if row is None or row["link"] in seen:
             continue
         seen.add(row["link"])
@@ -328,6 +339,7 @@ def _parse_wander_links(pq_doc, scp_type, page_index):
 
 def parse_story_series_html(pq_doc, scp_type, page_index=1):
     items = []
+    seen = set()
     local = 0
     for row in pq_doc("div.list-pages-box tr").items():
         cells = list(row("td").items())
@@ -336,7 +348,10 @@ def parse_story_series_html(pq_doc, scp_type, page_index=1):
         link = cells[0]("a").attr("href")
         if not link:
             continue
-        author = cells[1].text().strip() if len(cells) > 1 else ""
+        author = cells[1].text().strip() if len(cells) > 1 else None
+        created = cells[2][0].text_content() if len(cells) > 2 else None
+        if created and not cells[2](".odate") and parse_created_at(created) is None:
+            created = None
         item = _item(
             cells[0].text(),
             link,
@@ -344,10 +359,24 @@ def parse_story_series_html(pq_doc, scp_type, page_index=1):
             page_index * 100000 + local,
             "",
             author,
+            created,
         )
         local += 1
-        if item is not None:
+        if item is not None and item["link"] not in seen:
             items.append(item)
+            seen.add(item["link"])
+    for card in pq_doc("#page-content .series-block").items():
+        anchor = card.children(".title").children("a").eq(0)
+        if not anchor and scp_type == DATA_TYPE["series-archive"]:
+            anchor = card.children("h3").find("a").eq(0)
+            if canonical_link(anchor.attr("href")).startswith("/user:"):
+                continue
+        item = _item(anchor.text(), anchor.attr("href"), scp_type, page_index * 100000 + local,
+                     "", card.children(".footer").eq(0).text(), card.children(".metadata").find(".odate").eq(0).text())
+        if item is not None and item["link"] not in seen:
+            items.append(item)
+            seen.add(item["link"])
+            local += 1
     return items
 
 
@@ -357,12 +386,14 @@ def parse_international_page(pq_doc, page_index=1):
     tabs = _unique_tabs(pq_doc)
     index = page_index * 100000
     for tab_index, tab in enumerate(tabs):
-        country = labels[tab_index] if tab_index < len(labels) else "tab-%s" % tab_index
-        content_type = ""
+        if tab_index >= len(labels) or not labels[tab_index]:
+            raise ValueError(f"Missing international branch label for tab {tab_index}")
+        country = INTERNATIONAL_BRANCH_LABELS.get(labels[tab_index], labels[tab_index])
+        content_type = "other"
         for node in tab.children().items():
             if node.is_("h1"):
                 content_type = _international_kind(node.text())
-            elif node.is_("ul") or node.is_(".list-pages-box"):
+            elif node.is_("ul, .list-pages-box, .collapsible-block"):
                 for li in node("li").items():
                     row = _item(
                         li.text(),
@@ -377,6 +408,37 @@ def parse_international_page(pq_doc, page_index=1):
     return items
 
 
+def parse_international_index(pq_doc, kind, branch, subtype, parent_index, page_index):
+    if kind == "series":
+        candidates = pq_doc("#page-content ul li")
+        numbered_link = re.compile(rf"/scp-(?:\d+-{branch}|{branch}-\d+)")
+    else:
+        candidates = pq_doc(
+            "#page-content .content-panel > ul > li, "
+            "#page-content .content-panel > .list-pages-box > ul > li"
+        )
+        numbered_link = None
+    seen = set()
+    items = []
+    start = parent_index * INTERNATIONAL_ROW_STRIDE + (page_index - 1) * INTERNATIONAL_INDEX_PAGE_SIZE
+    for li in candidates.items():
+        anchor = li.find("a").eq(0)
+        if kind == "explained" and anchor.has_class("newpage"):
+            continue
+        link = canonical_link(anchor.attr("href"))
+        if link in seen or link in (INTERNATIONAL_JOKE_INDEX, INTERNATIONAL_EXPLAINED_INDEX):
+            continue
+        if numbered_link and not numbered_link.fullmatch(link):
+            continue
+        item = _item(li.text(), link, DATA_TYPE["scp-international"], start + len(items) + 1, subtype)
+        if item is not None:
+            items.append(item)
+            seen.add(link)
+    if not items or len(items) >= INTERNATIONAL_INDEX_PAGE_SIZE:
+        raise ValueError(f"Unexpected international {kind} index page size")
+    return items
+
+
 def _international_kind(text):
     text = (text or "").strip()
     mapping = {
@@ -386,7 +448,7 @@ def _international_kind(text):
         "故事": "tale",
         "其他": "other",
     }
-    return mapping.get(text, text)
+    return mapping.get(text, "other")
 
 
 def _international_labels(pq_doc):
