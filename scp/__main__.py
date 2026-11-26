@@ -54,7 +54,6 @@ def main(argv=None):
             command.add_argument("--chunk-size", type=nonnegative)
     verify = commands.add_parser("release-verify")
     verify.add_argument("--directory", required=True)
-    verify.add_argument("--reuse-dir")
     verify.add_argument("--work-descriptor")
     restore = commands.add_parser("work-restore")
     restore.add_argument("--work", default=WORK_DB_NAME)
@@ -110,7 +109,7 @@ def execute(args):
                                   git_sha=args.git_sha, steps=args.steps, work_only=args.work_only,
                                   chunk_size=args.chunk_size)
         elif args.command == "release-verify":
-            result = release_verify(args.directory, reuse_dir=args.reuse_dir, work_descriptor=args.work_descriptor)
+            result = release_verify(args.directory, work_descriptor=args.work_descriptor)
         elif args.command == "work-restore":
             result = work_restore(args.work, args.descriptor, cold_start=args.cold_start,
                                   category=args.category, detail=args.detail)

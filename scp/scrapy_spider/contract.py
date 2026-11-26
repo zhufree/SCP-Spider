@@ -3,9 +3,6 @@ from collections import defaultdict
 from heapq import heapify, heappop, heappush
 from string import ascii_uppercase
 
-from .links import LOST_SERIES_LINK, series_index
-
-
 LETTER_LIST = (*ascii_uppercase, "0-9")
 REPORT_SUBTYPES = ("lab_record", "discovery_report", "event_report", "interview", "addon")
 # Keep the old Android label and its country prefix consistent with other branches.
@@ -45,82 +42,40 @@ def valid_subtype(scp_type, subtype):
     return scp_type in (*range(1, 25), 100) and subtype == ""
 
 
-PARTS_VERSION = 1
+PARTS_VERSION = 2
+PART_SIZE_LIMIT = 200 * 1024 * 1024
+UNOWNED_PART = "library"
 
-# The order within each type is also the cold-start crawl order.
-_LETTER_PARTS = (
-    ("a-f", tuple("ABCDEF")),
-    ("g-l", tuple("GHIJKL")),
-    ("m-r", tuple("MNOPQR")),
-    ("s-z", (*"STUVWXYZ", "0-9")),
-)
-_TYPE_PARTS = (
-    ("scp-extra", "Joke and explained SCPs", (3, 4, 5, 6)),
-    ("canon-series", "Canons and series", (9, 10, 11, 12)),
-    ("library", "Library and site pages", (*range(13, 21), 24)),
-    ("wanderers", "Wanderers’ Library", (21, 22)),
-    ("international", "International SCPs", (23,)),
-)
+# Insertion order defines both the export and cold-start crawl order.
+_PARTS = {
+    "scp-en": ("英文 SCP", (1,)),
+    "tales-cn": ("中文故事", (8,)),
+    "scp-cn": ("中文 SCP", (2,)),
+    "creative": ("英文故事与其他创作", (3, 4, 5, 6, 7, 9, 10, 11, 12, 21, 22)),
+    "library": ("资料、竞赛与国际分部", (*range(13, 21), 23, 24)),
+}
+PART_IDS = tuple(_PARTS)
+_PART_BY_TYPE = {scp_type: part_id for part_id, (_, types) in _PARTS.items() for scp_type in types}
 
 
 def part_spec(part_id):
-    """Return the stable boundaries, label and crawl order for a part ID."""
-    numbered = re.fullmatch(r"scp-(en|cn)-([1-9][0-9]*)", part_id)
-    if numbered:
-        language, segment = numbered.groups()
-        scp_type, label = (1, "SCP-EN") if language == "en" else (2, "SCP-CN")
-        segment = int(segment)
-        first = (segment - 1) * 2000
-        last = first + 1999
-        return (scp_type, segment), {
-            "label": f"{label} {first}–{last}", "scp_types": [scp_type],
-            "range": {"first": first, "last": last},
-        }
-    if part_id == "scp-en-lost":
-        return (1, float("inf")), {
-            "label": "Lost SCP series", "scp_types": [1], "range": {"series": "lost"},
-        }
-    for scp_type, language in ((7, "en"), (8, "cn")):
-        for index, (suffix, letters) in enumerate(_LETTER_PARTS):
-            if part_id == f"tales-{language}-{suffix}":
-                return (scp_type, index), {
-                    "label": f"Tales {language.upper()} {suffix.upper()}"
-                             + (" / 0–9" if suffix == "s-z" else ""),
-                    "scp_types": [scp_type], "range": {"sub_scp_types": list(letters)},
-                }
-    for name, label, types in _TYPE_PARTS:
-        if part_id == name:
-            return (types[0], 0), {"label": label, "scp_types": list(types), "range": {}}
-    if part_id == "misc":
-        return (101, 0), {"label": "Miscellaneous", "scp_types": [], "range": {}}
-    raise ValueError(f"Unknown part ID: {part_id}")
+    """Return the crawl order and metadata for a part ID."""
+    if part_id not in _PARTS:
+        raise ValueError(f"Unknown part ID: {part_id}")
+    label, types = _PARTS[part_id]
+    return PART_IDS.index(part_id), {"label": label, "scp_types": list(types), "range": {}}
 
 
-def catalog_part(link, scp_type, subtype):
-    """Map one catalog membership to a part. Type 100 has no catalog ownership."""
-    if scp_type in (1, 2):
-        if scp_type == 1 and LOST_SERIES_LINK.fullmatch(link):
-            return "scp-en-lost"
-        number = series_index(link, scp_type)
-        if number is not None:
-            language = "en" if scp_type == 1 else "cn"
-            return f"scp-{language}-{number // 2000 + 1}"
-    if scp_type in (7, 8):
-        for suffix, letters in _LETTER_PARTS:
-            if subtype in letters:
-                return f"tales-{'en' if scp_type == 7 else 'cn'}-{suffix}"
-    for name, _, types in _TYPE_PARTS:
-        if scp_type in types:
-            return name
-    return "misc"
+def catalog_part(scp_type):
+    return _PART_BY_TYPE.get(scp_type, UNOWNED_PART)
 
 
 def page_owners(catalog, children):
     """Resolve active roots and descendants, including shared or cyclic child links."""
     roots = {}
-    for link, scp_type, subtype in sorted(catalog, key=lambda row: (row[1], row[2], row[0])):
+    for link, scp_type, _ in sorted(catalog, key=lambda row: (row[1], row[2], row[0])):
         if scp_type != 100:
-            roots.setdefault(link, (scp_type, catalog_part(link, scp_type, subtype)))
+            roots.setdefault(link, (scp_type, catalog_part(scp_type)))
     edges = defaultdict(list)
     for parent, child in children:
         edges[parent].append(child)

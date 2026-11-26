@@ -36,11 +36,13 @@ Android 升级时可以统一规范化查询两端，或在 Room 一次性迁移
 
 ## Release 与正文分块契约
 
-App 从固定地址读取最新 [manifest.json](https://github.com/zhufree/SCP-Spider/releases/latest/download/manifest.json)。按 `assets[].release_tag` 和 `name` 拼接同仓库 HTTPS 下载地址，目录取清单的 `db-*`，分块取 `detail-parts`。清单上限 64 KiB，压缩目录上限 50 MB。重定向允许的 GitHub 资源域名待确认。
+App 从固定地址读取最新 [manifest.json](https://github.com/zhufree/SCP-Spider/releases/latest/download/manifest.json)。目录和正文都在清单顶层 `tag` 指定的 `db-YYYYMMDD-N` Release。验证每个 `assets[].release_tag` 等于 `tag`，再与 `name` 拼接同仓库 HTTPS 下载地址。清单上限 64 KiB，压缩目录上限 50 MB。重定向允许的 GitHub 资源域名待确认。
 
-- 验证 `manifest_version=1`、`contract_version=1` 和支持的 `parts_version`。清单数字字段是 JSON 整数，数据库 `spider_meta` 对应值是文本。目录 gzip 与原始文件分别验证大小和 SHA-256，核对 `scps` 八列、`user_version=0`、`export_id` 和 `exported_at`。目录 staging 在下次冷启动、Room 打开前替换，失败还原备份。
-- 下载分块时验证 `size/sha256`、`raw_size/raw_sha256`，以及数据库的 `part_id`、`parts_version`、`content_digest`、`rows` 等。块内的 `spider_meta.export_id` 与清单条目的 `part_export_id` 对照。旧文件复用时，它可以早于顶层 `export_id`。同内容摘要可跳过更新。 `part_count` 是对应导出时的块数，客户端界面应按当前清单可下载的块展示。
-- 安装将各块合并进同一个 Room 正文库。独立连接以块文件为主库，ATTACH 本地正文库，事务中 upsert 所有行，包括 404；按 `x_detail_part(link, part_id)` 删除仍归属该块、却在新快照中缺失的行，并更新 `x_part_state(part_id, parts_version, digest, export_id, sha256, rows, installed_at)`。同版本清单缺某块可能是当次覆盖率未达标，保留设备中已安装版本。分块版本变化时提示重装已装块，清理新清单已不存在的旧块归属。旧整库行仍可正常读取。
+App 按清单下载并自动合并正文块。手动导入需要完整正文库 `scp_detail_v2.db`，单个正文块不能作为整库导入。
+
+- 验证 `manifest_version=1`、`contract_version=1`、`parts_version=2`。清单数字字段是 JSON 整数，数据库 `spider_meta` 对应值是文本。目录 gzip 与原始文件分别验证大小和 SHA-256，核对 `scps` 八列、`user_version=0`、`export_id` 和 `exported_at`。目录 staging 在下次冷启动、Room 打开前替换，失败还原备份。
+- 下载分块时验证 `size/sha256`、`raw_size/raw_sha256`，以及数据库的 `part_id`、`parts_version`、`content_digest`、`rows` 等。单块 gzip 和解压后的 SQLite 各自上限为 200 MiB。块内的 `spider_meta.export_id`、资产的 `part_export_id` 和清单顶层 `export_id` 使用同批值。设备上同版本、同内容摘要的块可跳过更新。`part_count` 固定为 5，客户端界面按清单顺序展示可下载的块，直接显示 `label`。ID、中文标签和类型见[分块契约](database.md#分块库)。
+- 安装将各块合并进同一个 Room 正文库。独立连接以块文件为主库，ATTACH 本地正文库，事务中 upsert 所有行，包括 404。按 `x_detail_part(link, part_id)` 删除仍归属该块、却在新快照中缺失的行，并更新 `x_part_state(part_id, parts_version, digest, export_id, sha256, rows, installed_at)`。覆盖率不足的块会暂缺于清单，App 保留已安装版本。分块版本变化时，依据新版本定义的分块 ID 判断哪些旧块退役。仍在定义中的块即使暂缺也须保留，待其恢复发布后更新。
 - Room 额外表兼容性、ATTACH 与 WAL 并行行为需要设备验证。若 ATTACH 方向仍碰锁冲突，按方案回退到分批游标复制。正文空间预算为块原始文件大小乘 3 加 50 MB，按用户操作下载，默认仅 Wi-Fi 的产品决策待确认。
 
 App 设置页注明内容来源与 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)。

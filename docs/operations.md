@@ -51,7 +51,7 @@ SELECT source, expected_pages, fetched_pages, item_count FROM catalog_source WHE
 
 ## 离线生成分块和发布资产
 
-从仓库根目录运行。示例将工作副本和输出放在 `/tmp/scp-release`，`work.db` 需先按下一节恢复或初始化。
+从仓库根目录运行。示例将工作副本和输出放在 `/tmp/scp-release`，`work.db` 需先按下一节恢复或初始化。打包时填入本次发布的 tag 和运行编号。
 
 ```bash
 r=/tmp/scp-release
@@ -60,48 +60,35 @@ python -m scp export --work "$r/work.db" --category "$r/category.db" \
   --parts-dir "$r/parts" --full-detail --detail "$r/full.db"
 python -m scp release-check --category "$r/category.db" --parts-dir "$r/parts"
 python -m scp release-pack --work "$r/work.db" --category "$r/category.db" \
-  --parts-dir "$r/parts" --output "$r/packed" --tag db-20261124-1 \
-  --run-id 1 --git-sha "$(git rev-parse HEAD)"
+  --parts-dir "$r/parts" --output "$r/packed" --tag db-20261127-2 \
+  --run-id 2 --git-sha "$(git rev-parse HEAD)"
 python -m scp release-verify --directory "$r/packed"
 python -m scp parts-merge --parts-dir "$r/parts" --detail "$r/merged.db"
 ```
 
-- `parts-plan` 报每块行数、覆盖率分子和分母、正文列载荷字节估计。候选目标原始 60–120 MB、上限 200 MB，小于 20 MB 的区间待实测后评审合并。真实体积待有正文库后实测。
+- `parts-plan` 报固定 5 块的行数、覆盖率分子和分母，以及正文列载荷字节估计。`size_targets_bytes.maximum` 为 209,715,200 字节（200 MiB），分别限制每块的 gzip 下载体积和解压后的 SQLite 体积。打包时按实际文件大小校验，清单验证也会检查两项上限。
 - `export --parts-dir` 使用专用输出目录，重跑时替换本次生成的块并移除过时的 `detail-*.db`。加 `--full-detail` 同时写整库。旧命令 `export` 仍写目录和整库。 `parts-merge` 接收同一次导出的完整分块目录，保留 404 行。
-- 后续给 `release-check` 和 `release-pack` 传同一份 `--prev-manifest`。目录任一类型比上版下降达到 5% 时，检查返回 `2`，打包拒绝生成应用发布物。契约错误返回 `1`。覆盖率低于 95% 的块从本轮清单省略。`release-verify --reuse-dir PATH` 可从旧包目录校验复用文件。打包输出需为尚不存在的目录。`--work-only` 只生成续爬快照。
-- `detail` 与 `offset` 可传 `--parts scp-cn-1,scp-cn-2`、`--types 2,8`，同时传入时取交集。子页继承父页所属类型，`100` 也可直接选子页。过滤发生在原候选排序之后、切预算之前。 `--parts auto` 优先选适用范围内按固定顺序第一个覆盖率低于 100% 的块。若该块剩余页仍在退避期，本轮可能没有页面请求。适用块全部补齐后，恢复到期调度。可显式选其他块继续补齐。
+- 后续给 `release-check` 和 `release-pack` 传同一份 `--prev-manifest`，用于读取上一版 tag 和目录计数。目录任一类型比上版下降达到 5% 时，检查返回 `2`，打包拒绝生成应用发布物。契约错误返回 `1`。覆盖率低于 95% 的块在 `withheld_parts` 中报告，暂缓打包和上传，其余块随目录发布。App 保留已安装的暂缺块。`release-verify` 从当前包目录读取清单所列的全部 gzip。打包输出需为尚不存在的目录。`--work-only` 只生成续爬快照。
+- `detail` 与 `offset` 可传 `--parts tales-cn,scp-cn`、`--types 2,8`，同时传入时取交集。子页继承父页所属类型，`100` 也可直接选子页。过滤发生在原候选排序之后、切预算之前。`--parts auto` 按 `scp-en`、`tales-cn`、`scp-cn`、`creative`、`library` 的顺序选择适用范围内第一个覆盖率低于 100% 的块。若该块剩余页仍在退避期，本轮可能没有页面请求。适用块全部补齐后，恢复到期调度。可显式选其他块继续补齐。
 
 ## 恢复工作库与本地续爬
 
-从 `work-state` 取选定快照的 `work-state-<run_id>.json` 和它列出的全部 gzip 或分段，置于同一目录。停掉本地爬虫，确认 Actions 没有同时持有续爬状态，再执行
+`work-state` 续爬快照尚未上传。若手头有本地快照，将 `work-state-<run_id>.json` 和它列出的全部 gzip 或分段放在同一目录。暂停本地爬虫后，从仓库根目录执行：
 
 ```bash
 python -m scp work-restore --work /tmp/scp-release/work.db \
-  --descriptor /tmp/scp-release/download/work-state-123-1.json
+  --descriptor /tmp/scp-release/backup/work-state-123-1.json
 python -m scp work-prune --work /tmp/scp-release/work.db
 ```
 
-恢复先校验段、解压文件、SQLite 完整性与版本，再迁移并原子替换目标。若正常恢复同版本，恢复文件的 SHA-256 与快照的原始 SHA-256 相同。存在 WAL、SHM 或 journal 时需先关闭连接并完成 checkpoint。损坏、过高版本或未结束的运行会拒绝恢复，没有自动回退。需要回退时手动下载并显式选取上一份描述文件。运行 ID 继承工作库序列。 `work-prune` 保留最近 200 条运行的统计 JSON，清除更早的统计后执行 `VACUUM`，历史运行记录仍保留。
+恢复先校验段、解压文件、SQLite 完整性与版本，再迁移并原子替换目标。若正常恢复同版本，恢复文件的 SHA-256 与快照的原始 SHA-256 相同。存在 WAL、SHM 或 journal 时需先关闭连接并完成 checkpoint。损坏、过高版本或未结束的运行会拒绝恢复。回退时显式选取上一份已验证的描述文件。运行 ID 继承工作库序列。`work-prune` 保留最近 200 条运行的统计 JSON，清除更早的统计后执行 `VACUUM`，历史运行记录仍保留。
 
-没有快照时，显式给新路径传 `work-restore --cold-start`。有种子时同时给 `--category` 和 `--detail` 指向可导入的旧发布库。Actions 冷启动使用 checkout 中可用的旧库。当前 Git 未跟踪 `data/` 下的库，干净 checkout 会从空库启动。是否另有最新旧版种子库待确认。
+没有工作库或快照时，可用 `work-restore --cold-start` 初始化新路径。有旧发布库时传 `--category` 和 `--detail` 指定导入文件。干净 checkout 从空库启动。
 
-本地接手续爬时，先恢复远端最新已验证状态，在副本中执行抓取，核对 `crawl_run.finished_at` 和退出码。接着 `release-pack --work-only`、`release-verify`，在下一轮 Actions 之前手动上传最新快照到 `work-state`，先传压缩文件并校验，再传描述文件。被强杀的工作副本若仍有未结束运行，改从已验证快照恢复后继续。首次上传须过 C3。
+本地续爬使用现有工作库或已验证的快照。抓取结束后核对 `crawl_run.finished_at` 和退出码，可用 `release-pack --work-only` 生成本地备份，再用 `release-verify` 校验。工作副本若因强制结束而仍有未完成运行，改从已验证快照恢复后继续。
 
-## 手动 Actions
+## 本地打包与手动发布
 
-`SCP database release` 仅支持 `workflow_dispatch`。默认预算 50，上限 2000，`parts=auto`，`run_main=true`，`run_offset=false`，`publish=draft`，`cold_start=false`。通常从最新已上传快照续爬。 `publish=none` 只保存已验证的工作状态。 `publish=release` 在验证草稿后设为 latest。
+首个公开版 `db-20261126-1` 在本机手动完成。仓库目前没有可运行的 GitHub Actions 发版工作流。[首个公开 Release](https://github.com/zhufree/SCP-Spider/releases/tag/db-20261126-1)
 
-目录、正文和可选子页步骤分别用 30、240、20 分钟的 timeout 发出 SIGINT，最多再等 5 分钟停止。退出码 0 和有完整运行记录的 2 可保存，timeout 的 124 只有确认运行已写入结束状态才按 2 处理。硬失败、中途强杀或契约校验失败终止流程。若目录下降达到 5%，只保存已验证的适用工作状态。步骤退出码、发布检查和异常写入 GitHub job summary。
-
-顺序为校验本地资产、上传工作状态、上传新块、上传并校验目录草稿。发布前再次读 latest，若与 `parent_tag` 不符，保留草稿并让任务失败。公开发布成功后保留最近 5 个公开目录发布，并保护草稿所引用的块。只回收这些发布和草稿都没引用的块。可用的工作状态保留最近两份。
-
-### 检查点
-
-| 检查点 | 需要确认的操作 |
-| --- | --- |
-| C1 | 本地联网小预算试抓 |
-| C2 | 合并到 master，Spider 和 Android 分别确认。本次 Spider 按授权直接在 master 修改 |
-| C3 | 上传首份种子 `work-state` 和草稿 |
-| C4 | GitHub 上首次手动真抓，预算 20，发草稿 |
-| C5 | 首个公开 Release，以及开启定时任务 |
-| C6 | 发布 Android 新版本 |
+本地 `release-verify` 通过后，把 `manifest.json`、`SHA256SUMS` 和 `assets` 列出的 gzip 上传到同一个 `db-YYYYMMDD-N` 草稿。逐个核对远端文件后再公开。续爬快照及其描述文件单独保存在本地备份中。

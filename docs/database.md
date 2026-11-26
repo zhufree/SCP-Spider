@@ -43,11 +43,19 @@
 
 ## 分块库
 
-`PARTS_VERSION=1`。类型 1、2 按编号每 2,000 个一段，编号 0–1999 属于 `scp-en-1` 或 `scp-cn-1`，失落系列走 `scp-en-lost`。类型 7、8 各按 A–F、G–L、M–R、S–Z（含 `0-9`）分四块。类型 3–6、9–12、13–20 加 24、21–22 分别各成一组，23 独立。新增尾段可直接新增块；既有区间改变时升 `PARTS_VERSION`。
+`PARTS_VERSION=2`。按下表顺序导出固定 5 块，`--parts auto` 也按此顺序选择待补齐的块。
 
-每块仍是 `user_version=0` 的 SQLite，Room 实体列按顺序为 `link TEXT PRIMARY KEY NOT NULL`、`detail TEXT`、`not_found INTEGER`、`tags TEXT`。附加表 `spider_meta(key, value)` 的值均为文本。除常规发布元数据外，还有 `part_id`、`part_count`（当次导出的总块数）、`parts_version`、`content_digest`、`rows`、`label` 和 JSON 字符串 `scp_types`、`range`、`coverage`。 `range` 为编号闭区间 `first/last`、失落系列标识 `series`、字母列表 `sub_scp_types` 或空对象。
+| `part_id` | `label` | `scp_types` |
+| --- | --- | --- |
+| `scp-en` | 英文 SCP | 1，含失落系列 |
+| `tales-cn` | 中文故事 | 8 |
+| `scp-cn` | 中文 SCP | 2 |
+| `creative` | 英文故事与其他创作 | 3、4、5、6、7、9、10、11、12、21、22 |
+| `library` | 资料、竞赛与国际分部 | 13–20、23、24，另收录无归属页面 |
 
-`content_digest` 对按 SQLite `ORDER BY link` 的四列逐行求 SHA-256。编码是无缩进紧凑 JSON 数组，保留 Unicode，每行追加 LF，再编码成 UTF-8。相同正文行的摘要与导出 ID、导出时间无关，重新导出的数据库文件哈希随元数据变化。覆盖率使用 `covered/expected`。分母包含活动目录链接、当前可调度的缺失子页和工作库中未标记 `gone` 的页；活动目录中缺正文的页依然计入。分子为发布行数，含有效缓存与 404 占位。曾存在且归属范围现在为空的块可导出空快照，覆盖率按达标处理。
+每块仍是 `user_version=0` 的 SQLite，Room 实体列按顺序为 `link TEXT PRIMARY KEY NOT NULL`、`detail TEXT`、`not_found INTEGER`、`tags TEXT`。附加表 `spider_meta(key, value)` 的值均为文本。除常规发布元数据外，还有 `part_id`、`part_count`（固定为 5）、`parts_version`、`content_digest`、`rows`、`label` 和 JSON 字符串 `scp_types`、`range`、`coverage`。所有块的 `range` 都是空对象 `{}`。
+
+`content_digest` 对按 SQLite `ORDER BY link` 的四列逐行求 SHA-256。编码是无缩进紧凑 JSON 数组，保留 Unicode，每行追加 LF，再编码成 UTF-8。相同正文行的摘要与导出 ID、导出时间无关，重新导出的数据库文件哈希随元数据变化。覆盖率使用 `covered/expected`。分母包含活动目录链接、当前可调度的缺失子页和工作库中未标记 `gone` 的页，含活动目录中缺正文的页。分子为发布行数，含有效缓存与 404 占位。无预期行的块也导出空快照，覆盖率按达标处理。
 
 ## 发布清单
 
@@ -58,4 +66,6 @@
 | `assets[]` | 每项含 `name`、`kind`（`category` 或 `part`）、`release_tag`、`size` 和 `sha256`（gzip），以及 `raw_size`、`raw_sha256`（解压 SQLite） |
 | 分块资产 | 额外含 `part_id`、`label`、`scp_types`、`range`、`rows`、`content_digest`、`part_export_id`、`coverage`（整数 `covered/expected`） |
 
-`SHA256SUMS` 按清单顺序列出目录与所有引用块的 gzip 文件名和 SHA-256，覆盖复用资产。工作库单独用 `work-state-<run_id>.json` 描述 `manifest_version`、`release_tag`、`run_id`、`generated_at`、`work_version`、`source_run_id`、`raw_size`、`raw_sha256` 和按序的 `segments[]`。每段列 `name`、`size`、`sha256`。压缩文件超过 1.8 GB 时按 1,800,000,000 字节切 `.000`、`.001` 等；分段拼接后是一个 gzip 流。
+所有 `assets[].release_tag` 等于清单顶层 `tag`，所有 `part_export_id` 等于顶层 `export_id`。低于 95% 的块暂缓发布，其余块随目录放在同一个 Release 中。`SHA256SUMS` 按清单顺序列出目录与本次发布的正文 gzip 文件名和 SHA-256。
+
+工作库单独用 `work-state-<run_id>.json` 描述 `manifest_version`、`release_tag`、`run_id`、`generated_at`、`work_version`、`source_run_id`、`raw_size`、`raw_sha256` 和按序的 `segments[]`。每段列 `name`、`size`、`sha256`。压缩文件超过 1.8 GB 时按 1,800,000,000 字节切 `.000`、`.001` 等；分段拼接后是一个 gzip 流。

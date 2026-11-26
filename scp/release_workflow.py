@@ -13,21 +13,20 @@ import tempfile
 if __package__:
     from .export import export_release
     from .parts import parse_parts
-    from .release import (CATEGORY_NAME, DETAIL_TAG, WORK_TAG, blob_info, read_manifest, read_work_descriptor,
-                          release_check, release_pack, release_verify, reusable_part, verify_blob, work_restore)
+    from .release import (WORK_TAG, blob_info, read_manifest, read_work_descriptor, release_check, release_pack,
+                          release_verify, verify_blob, work_restore)
     from .work_schema import readonly
 else:
     from export import export_release
     from parts import parse_parts
-    from release import (CATEGORY_NAME, DETAIL_TAG, WORK_TAG, blob_info, read_manifest, read_work_descriptor,
-                         release_check, release_pack, release_verify, reusable_part, verify_blob, work_restore)
+    from release import (WORK_TAG, blob_info, read_manifest, read_work_descriptor, release_check, release_pack,
+                         release_verify, verify_blob, work_restore)
     from work_schema import readonly
 
 
 DB_TAG = re.compile(r"db-[0-9]{8}-[0-9]+")
 WORK_DESCRIPTOR = re.compile(r"work-state-([0-9]+(?:-[0-9]+)?)\.json")
 WORK_BLOB = re.compile(r"scp_work-([0-9]+(?:-[0-9]+)?)\.db\.gz(?:\.[0-9]{3,})?")
-PART_BLOB = re.compile(r"detail-[a-z0-9-]+-[0-9a-f]{12}\.db\.gz")
 NOTES = ("数据来源：[SCP 基金会中文维基](https://scp-wiki-cn.wikidot.com/)。"
          "站点内容按 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 分发。")
 
@@ -97,9 +96,7 @@ def release_retention(releases, latest):
         raise ValueError("Latest release missing from retention inventory")
     public.sort(key=lambda release: (release["tag_name"] == latest, release["published_at"], release["id"]),
                 reverse=True)
-    drafts = [release["tag_name"] for release in releases if DB_TAG.fullmatch(release["tag_name"])
-              and release["draft"]]
-    return [release["tag_name"] for release in public[:5]] + drafts, public[5:]
+    return public[5:]
 
 
 class GitHub:
@@ -133,6 +130,13 @@ class GitHub:
         run("release", "download", tag, "--pattern", name, "--dir", str(directory))
         return directory / name
 
+    def download_asset(self, asset, destination):
+        # Verify a draft asset by ID when GitHub has not supplied a digest.
+        with destination.open("wb") as output:
+            subprocess.run(["gh", "api", f"{self.endpoint}/assets/{asset['id']}",
+                            "--header", "Accept: application/octet-stream"], check=True, stdout=output)
+        return destination
+
     def rolling(self, tag):
         release = self.lookup(tag)
         if release is None:
@@ -158,7 +162,7 @@ class GitHub:
                 if not asset:
                     raise ValueError(f"GitHub did not confirm upload: {path.name}")
                 verify_remote_blob(asset, blob_info(path),
-                                   lambda: self.download(release["tag_name"], path.name, Path(temporary)))
+                                   lambda: self.download_asset(asset, Path(temporary) / path.name))
 
     def delete_asset(self, asset):
         run("api", "--method", "DELETE", f"{self.endpoint}/assets/{asset['id']}")
@@ -224,8 +228,8 @@ def prune_work(hub, release):
 
 def publish_release(hub, manifest, output, mode):
     tag = manifest["tag"]
-    publication = [output / name for name in ("manifest.json", CATEGORY_NAME, "SHA256SUMS")]
-    # Stage and verify the normal release as a draft before making it public.
+    publication = [output / "manifest.json", output / "SHA256SUMS"]
+    publication.extend(output / asset["name"] for asset in manifest["assets"])
     run("release", "create", tag, *(str(path) for path in publication), "--target", hub.target,
         "--draft", "--latest=false", "--title", tag, "--notes", NOTES)
     # The REST tag lookup only returns published releases. List to find the draft by ID.
@@ -241,25 +245,14 @@ def publish_release(hub, manifest, output, mode):
         run("release", "edit", tag, "--draft=false", "--latest")
 
 
-def prune_releases(hub, latest, directory):
+def prune_releases(hub, latest):
     if hub.latest() != latest:
         raise ValueError("Latest changed before retention cleanup")
-    keep, remove = release_retention(hub.pages(hub.endpoint), latest)
-    referenced = set()
-    for tag in keep:
-        manifest = read_manifest(hub.download(tag, "manifest.json", directory / tag))
-        if manifest["tag"] != tag:
-            raise ValueError("Retention manifest tag mismatch")
-        referenced.update(asset["name"] for asset in manifest["assets"] if asset["kind"] == "part")
+    remove = release_retention(hub.pages(hub.endpoint), latest)
     if hub.latest() != latest:
-        raise ValueError("Latest changed while collecting retention references")
+        raise ValueError("Latest changed while listing releases for retention")
     for release in remove:
         run("release", "delete", release["tag_name"], "--yes", "--cleanup-tag")
-    detail = hub.lookup(DETAIL_TAG)
-    if detail:
-        for name, asset in hub.assets(detail).items():
-            if PART_BLOB.fullmatch(name) and name not in referenced:
-                hub.delete_asset(asset)
 
 
 def summarize(event, value):
@@ -296,7 +289,7 @@ def workflow(inputs, hub, directory, run_number, run_id):
             if not DB_TAG.fullmatch(parent):
                 raise ValueError(f"Latest release has an unexpected tag: {parent}")
             prior_manifest = hub.download(parent, "manifest.json", previous)
-            if read_manifest(prior_manifest)["tag"] != parent:
+            if read_manifest(prior_manifest, baseline=True)["tag"] != parent:
                 raise ValueError("Latest manifest tag mismatch")
         export_release(work, category, directory / "full.db", parts_dir=parts)
         steps["export"] = 0
@@ -306,34 +299,17 @@ def workflow(inputs, hub, directory, run_number, run_id):
         if not check["publishable"]:
             mode = "none"
 
-    reuse = previous / "parts"
-    detail_release = hub.lookup(DETAIL_TAG) if mode != "none" else None
-    existing = hub.assets(detail_release) if detail_release else {}
-
-    def find_reusable(name):
-        if name in existing:
-            return reusable_part(hub.download(DETAIL_TAG, name, reuse))
-        return None
-
     tag = f"db-{datetime.now(timezone.utc):%Y%m%d}-{run_number}"
     pack = release_pack(work, output, category=category, parts_dir=parts, previous=prior_manifest,
-                        tag=tag, run_id=run_id, git_sha=hub.target, steps=steps,
-                        work_only=mode == "none", find_reusable=find_reusable)
-    for name in pack["reused"]:
-        if not (reuse / name).is_file():
-            hub.download(DETAIL_TAG, name, reuse)
-    summarize("Release verification", release_verify(output, reuse_dir=reuse))
+                        tag=tag, run_id=run_id, git_sha=hub.target, steps=steps, work_only=mode == "none")
+    summarize("Release verification", release_verify(output))
     work_release = save_work(hub, output, pack["work_state"])
     if mode != "none":
         manifest = read_manifest(output / "manifest.json")
-        changed = [output / asset["name"] for asset in manifest["assets"]
-                   if asset["kind"] == "part" and asset["name"] not in pack["reused"]]
-        if changed:
-            hub.upload(hub.rolling(DETAIL_TAG), changed)
         publish_release(hub, manifest, output, mode)
-        summarize("App release", {"tag": tag, "mode": mode, "reused": pack["reused"]})
+        summarize("App release", {"tag": tag, "mode": mode})
         if mode == "release":
-            prune_releases(hub, tag, previous / "retention")
+            prune_releases(hub, tag)
     prune_work(hub, work_release)
 
 

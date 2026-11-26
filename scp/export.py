@@ -10,13 +10,13 @@ import time
 from uuid import uuid4
 
 if __package__:
-    from .parts import DETAIL_QUERY, PARTS_VERSION, hash_row, json_data, ownership, part_metadata, plan_parts
+    from .parts import DETAIL_QUERY, PARTS_VERSION, UNOWNED, hash_row, json_data, ownership, part_metadata, plan_parts
     from .scrapy_spider.contract import valid_subtype
     from .scrapy_spider.links import canonical_link, series_index
     from .scrapy_spider.page_meta import object_class_from_tags, snippet_from_html
     from .work_schema import WORK_VERSION, readonly
 else:
-    from parts import DETAIL_QUERY, PARTS_VERSION, hash_row, json_data, ownership, part_metadata, plan_parts
+    from parts import DETAIL_QUERY, PARTS_VERSION, UNOWNED, hash_row, json_data, ownership, part_metadata, plan_parts
     from scrapy_spider.contract import valid_subtype
     from scrapy_spider.links import canonical_link, series_index
     from scrapy_spider.page_meta import object_class_from_tags, snippet_from_html
@@ -117,7 +117,7 @@ def _write_parts(source, staging, metadata):
             output.execute(META_SQL)
             outputs[part_id] = (output, hashlib.sha256())
         for row in source.execute(DETAIL_QUERY + " ORDER BY link"):
-            part_id = owners.get(row[0], (None, "misc"))[1]
+            part_id = owners.get(row[0], UNOWNED)[1]
             output, digest = outputs[part_id]
             output.execute("INSERT INTO scp_detail VALUES (?, ?, ?, ?)", row)
             hash_row(digest, row)

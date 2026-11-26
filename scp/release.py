@@ -14,13 +14,13 @@ import zlib
 
 if __package__:
     from .export import validate_release
-    from .parts import PARTS_VERSION, MIN_COVERAGE, metadata, part_paths, part_spec
-    from .scrapy_spider.contract import valid_subtype
+    from .parts import MIN_COVERAGE, metadata, part_paths
+    from .scrapy_spider.contract import PART_SIZE_LIMIT, PARTS_VERSION, part_spec, valid_subtype
     from .work_schema import SCHEMA, WORK_VERSION, migrate_work, readonly
 else:
     from export import validate_release
-    from parts import PARTS_VERSION, MIN_COVERAGE, metadata, part_paths, part_spec
-    from scrapy_spider.contract import valid_subtype
+    from parts import MIN_COVERAGE, metadata, part_paths
+    from scrapy_spider.contract import PART_SIZE_LIMIT, PARTS_VERSION, part_spec, valid_subtype
     from work_schema import SCHEMA, WORK_VERSION, migrate_work, readonly
 
 
@@ -31,7 +31,6 @@ BUFFER_SIZE = 1024 * 1024
 CATEGORY_LIMIT = 50_000_000
 MANIFEST_LIMIT = 64 * 1024
 CATEGORY_NAME = "scp_category_v2.db.gz"
-DETAIL_TAG = "detail-parts"
 WORK_TAG = "work-state"
 
 
@@ -87,7 +86,7 @@ def validate_raw(info):
         raise ValueError("Invalid raw size or SHA-256")
 
 
-def read_manifest(path):
+def read_manifest(path, *, baseline=False):
     if Path(path).stat().st_size > MANIFEST_LIMIT:
         raise ValueError("Release manifest exceeds 64 KiB")
     value = load_json(path)
@@ -114,6 +113,9 @@ def read_manifest(path):
                 or any(key not in {str(t) for t in (*range(1, 25), 100)}
                        or not unsigned(count) or not count for key, count in counts.items())):
             raise ValueError("Invalid manifest category counts")
+        # A previous release only supplies the parent tag and catalog counts.
+        if baseline:
+            return value
         assets = value["assets"]
         if not isinstance(assets, list):
             raise ValueError("Invalid manifest assets")
@@ -121,9 +123,11 @@ def read_manifest(path):
         for asset in assets:
             validate_blob(asset)
             validate_raw(asset)
+            if asset["release_tag"] != value["tag"]:
+                raise ValueError(f"Asset release_tag differs from manifest tag: {asset['name']}")
             if asset["kind"] == "category":
                 categories += 1
-                if (asset["name"], asset["release_tag"]) != (CATEGORY_NAME, value["tag"]):
+                if asset["name"] != CATEGORY_NAME:
                     raise ValueError("Invalid category asset identity")
                 if asset["size"] > CATEGORY_LIMIT:
                     raise ValueError("Compressed category exceeds 50 MB")
@@ -132,12 +136,13 @@ def read_manifest(path):
                 spec = part_spec(part_id)[1]
                 if (part_id in parts or any(asset[key] != field for key, field in spec.items())
                         or not unsigned(asset["rows"]) or not hex_digest(asset["content_digest"])
-                        or not matches(asset["part_export_id"], r"[0-9a-f]{32}")):
+                        or asset["part_export_id"] != value["export_id"]):
                     raise ValueError(f"Invalid manifest part: {part_id}")
                 require_coverage(asset["coverage"], asset["rows"])
-                if (not enough_coverage(asset["coverage"]) or asset["release_tag"] != DETAIL_TAG
-                        or asset["name"] != part_asset_name(asset) or asset["size"] > CHUNK_SIZE):
+                if not enough_coverage(asset["coverage"]) or asset["name"] != part_asset_name(asset):
                     raise ValueError(f"Invalid part asset identity or coverage: {part_id}")
+                if max(asset["size"], asset["raw_size"]) > PART_SIZE_LIMIT:
+                    raise ValueError(f"Part exceeds 200 MiB download or decompression limit: {part_id}")
                 parts.add(part_id)
             else:
                 raise ValueError("Unknown asset kind")
@@ -211,7 +216,7 @@ def check_export(counts, parts, previous):
 
 def release_check(category, parts_dir, previous=None):
     _, counts, parts = inspect_export(category, parts_dir)
-    return check_export(counts, parts, read_manifest(previous) if previous else None)
+    return check_export(counts, parts, read_manifest(previous, baseline=True) if previous else None)
 
 
 def raw_info(path):
@@ -232,9 +237,11 @@ def part_asset_name(part):
     return f"detail-{part['part_id']}-{part['content_digest'][:12]}.db.gz"
 
 
-def pack_asset(raw, target):
+def pack_asset(raw, target, *, part=False):
+    if part and raw.stat().st_size > PART_SIZE_LIMIT:
+        raise ValueError(f"Uncompressed part exceeds 200 MiB: {raw.name}")
     compress(raw, target)
-    if target.stat().st_size > CHUNK_SIZE:
+    if target.stat().st_size > (PART_SIZE_LIMIT if part else CHUNK_SIZE):
         raise ValueError(f"Download asset exceeds size limit: {target.name}")
     return {**blob_info(target), **raw_info(raw)}
 
@@ -315,7 +322,7 @@ def pack_work(work, directory, run_id, chunk_size, stamp, expected_run):
 
 
 def release_pack(work, output, *, category=None, parts_dir=None, previous=None, tag=None, run_id,
-                 git_sha=None, steps=None, work_only=False, chunk_size=None, now=None, find_reusable=None):
+                 git_sha=None, steps=None, work_only=False, chunk_size=None, now=None):
     if not matches(run_id, r"[0-9]+(?:-[0-9]+)?"):
         raise ValueError("Invalid workflow run ID")
     chunk_size = CHUNK_SIZE if chunk_size is None else chunk_size
@@ -325,7 +332,7 @@ def release_pack(work, output, *, category=None, parts_dir=None, previous=None, 
     if output.exists():
         raise ValueError(f"Pack directory already exists: {output}")
     stamp = int(time.time()) if now is None else now
-    previous = read_manifest(previous) if previous else None
+    previous = read_manifest(previous, baseline=True) if previous else None
     if not work_only:
         meta, counts, parts = inspect_export(category, parts_dir)
         check = check_export(counts, parts, previous)
@@ -336,27 +343,15 @@ def release_pack(work, output, *, category=None, parts_dir=None, previous=None, 
         staging = Path(temporary)
         descriptor = pack_work(work, staging, run_id, chunk_size, stamp,
                                None if work_only else int(meta["source_run_id"]))
-        reused = []
         if not work_only:
-            prior_parts = {asset["part_id"]: asset for asset in (previous or {}).get("assets", [])
-                           if asset["kind"] == "part"}
             assets = [{"kind": "category", "release_tag": tag,
                        **pack_asset(Path(category), staging / CATEGORY_NAME)}]
             for part_id, part in sorted(parts.items(), key=lambda item: part_spec(item[0])[0]):
-                old = prior_parts.get(part_id)
                 if not enough_coverage(part["coverage"]):
                     continue
                 name = part_asset_name(part)
-                if (not old or old["name"] != name) and find_reusable:
-                    old = find_reusable(name) or old
-                if old and old["content_digest"] == part["content_digest"]:
-                    assets.append(old)
-                    reused.append(old["name"])
-                    continue
-                if old and old["name"] == name:
-                    raise ValueError(f"Part SHA-256 prefix collision: {name}")
-                assets.append({"kind": "part", "release_tag": DETAIL_TAG, **part,
-                               **pack_asset(Path(parts_dir) / f"detail-{part_id}.db", staging / name)})
+                assets.append({"kind": "part", "release_tag": tag, **part,
+                               **pack_asset(Path(parts_dir) / f"detail-{part_id}.db", staging / name, part=True)})
             manifest = {
                 "manifest_version": MANIFEST_VERSION, "tag": tag,
                 "export_id": meta["export_id"], "contract_version": CONTRACT_VERSION,
@@ -369,8 +364,7 @@ def release_pack(work, output, *, category=None, parts_dir=None, previous=None, 
             read_manifest(staging / "manifest.json")
             (staging / "SHA256SUMS").write_text(sums(assets), encoding="ascii")
         staging.rename(output)
-    return {"work_state": f"work-state-{run_id}.json", "reused": reused,
-            "work_raw_sha256": descriptor["raw_sha256"]}
+    return {"work_state": f"work-state-{run_id}.json", "work_raw_sha256": descriptor["raw_sha256"]}
 
 
 def sums(assets):
@@ -437,10 +431,10 @@ class SegmentStream(io.RawIOBase):
         super().close()
 
 
-def unpack(paths, raw, expected=None):
+def unpack(paths, raw, expected):
     digest = hashlib.sha256()
     size = 0
-    limit = expected["raw_size"] if expected else 2_000_000_000
+    limit = expected["raw_size"]
     try:
         with io.BufferedReader(SegmentStream(paths)) as stream, gzip.GzipFile(fileobj=stream) as source:
             with raw.open("wb") as target:
@@ -453,22 +447,8 @@ def unpack(paths, raw, expected=None):
     except zlib.error as error:
         raise ValueError(f"Invalid compressed stream: {error}") from error
     info = {"raw_size": size, "raw_sha256": digest.hexdigest()}
-    if expected and any(expected[key] != value for key, value in info.items()):
+    if any(expected[key] != value for key, value in info.items()):
         raise ValueError("Uncompressed asset size or SHA-256 mismatch")
-    return info
-
-
-def reusable_part(path):
-    """Inspect a content-addressed file already uploaded by an earlier attempt."""
-    path = Path(path)
-    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
-        raw = Path(temporary) / "part.db"
-        raw_meta = unpack([path], raw)
-        with closing(readonly(raw)) as source:
-            part = validate_release(source, "scp_detail", "DetailDatabase-2.json", part=True)
-    if path.name != part_asset_name(part) or not enough_coverage(part["coverage"]):
-        raise ValueError(f"Invalid reusable part: {path.name}")
-    return {"kind": "part", "release_tag": DETAIL_TAG, **part, **raw_meta, **blob_info(path)}
 
 
 def validate_work_archive(path, raw, *, destination=None):
@@ -492,7 +472,7 @@ def validate_work_archive(path, raw, *, destination=None):
     return descriptor
 
 
-def release_verify(directory, *, reuse_dir=None, work_descriptor=None):
+def release_verify(directory, *, work_descriptor=None):
     directory = Path(directory)
     release_path = directory / "manifest.json"
     result = {}
@@ -504,8 +484,6 @@ def release_verify(directory, *, reuse_dir=None, work_descriptor=None):
                 raise ValueError("SHA256SUMS does not match release manifest")
             for asset in manifest["assets"]:
                 path = directory / asset["name"]
-                if not path.exists() and reuse_dir and asset["kind"] == "part":
-                    path = Path(reuse_dir) / asset["name"]
                 verify_blob(path, asset)
                 unpack([path], raw, asset)
                 with closing(readonly(raw)) as source:

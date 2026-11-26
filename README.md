@@ -47,7 +47,7 @@ python -m scp export
 | `main` | 一次同步全部目录来源，包括类型 14、15、16、24 的资料页 |
 | `single` | 单独补抓类型 14、15、16、24 的资料页 |
 | `detail` / `offset` | 按新页、Feed 变更、到期复查抓正文 / 补缺失子页；`--budget N` 限制页面请求（含重试），Feed 和 robots 单列，支持 `--parts` 和 `--types` |
-| `export` | 从同一快照导出目录和正文，`--parts-dir DIR` 改用分块，`--full-detail` 可同时生成整库 |
+| `export` | 从同一快照导出目录和正文，`--parts-dir DIR` 导出固定 5 个正文块，`--full-detail` 可同时生成整库 |
 | `parts-plan` / `parts-merge` | 统计分块覆盖率与载荷字节，或将同批分块合并成整库 |
 | `release-check` / `release-pack` / `release-verify` | 检查目录降幅与块覆盖率，打包并验证清单和资产 |
 | `work-restore` / `work-prune` | 校验并恢复工作快照，或清理较早的运行统计 |
@@ -67,7 +67,30 @@ python -m scp export
 
 站内链接统一为小写路径，例如 `/scp-cn-2901`，百分号编码的十六进制字母保持大写。Android 本地数据的链接兼容处理见 [docs/android.md](docs/android.md)。
 
-同批全量目录和正文的 `export_id` 一致。分块 Release 单独记录每块的 `part_export_id`，可复用上一版的相同内容。手动工作流默认生成草稿，缺少续爬快照时默认拒绝冷启动。命令示例见 [操作文档](docs/operations.md)，字段及迁移见 [数据库契约](docs/database.md)。
+### 正文分块与下载
+
+正文固定分为 5 块（`PARTS_VERSION=2`）。
+
+| ID | 中文名 | 内容 |
+| --- | --- | --- |
+| `scp-en` | 英文 SCP | 英文 SCP 编号系列，含失落系列 |
+| `tales-cn` | 中文故事 | 中文分部原创基金会故事 |
+| `scp-cn` | 中文 SCP | 中文 SCP 编号系列 |
+| `creative` | 英文故事与其他创作 | 英文故事、搞笑和已解明 SCP、中英文设定与故事系列、被放逐者之图书馆 |
+| `library` | 资料、竞赛与国际分部 | 报告、记录、短篇、GoI 格式、艺术作品、竞赛、国际分部和站点资料，以及无归属页面 |
+
+每次发布的清单、校验和、目录库和达标正文块都在同一个 `db-YYYYMMDD-N` Release。首个公开版在本机手动发布，包含全部 5 个正文块。[查看 `db-20261126-1`](https://github.com/zhufree/SCP-Spider/releases/tag/db-20261126-1)
+
+| 文件 | 用途 | 下载（约） | 解压后（约） |
+| --- | --- | ---: | ---: |
+| `manifest.json`、`SHA256SUMS` | 下载清单、文件大小及 SHA-256 校验信息 | — | — |
+| `scp_category_v2.db.gz` | 目录库，含列表、标签及摘要 | 11.4 MB | 29.5 MB |
+| `detail-<ID>-<摘要>.db.gz`（5 个） | 分块正文库 | 211.1 MB | 730.6 MB |
+| **合计** | | **222.5 MB** | **760 MB** |
+
+在 App 内下载时，App 按清单校验并自动合并正文块。手动下载的单块不能作为整库导入。覆盖率低于 95% 的块暂缓发布，App 保留已安装数据。[Android 数据使用说明](docs/android.md)
+
+目前由维护者在本机打包和发布，仓库没有可运行的 GitHub Actions 发版工作流，续爬用 `work-state` 快照尚未上传。[本地打包与恢复命令](docs/operations.md)
 
 ## 离线测试
 
@@ -82,10 +105,11 @@ python -m unittest discover -p '*_test.py'
 
 - `scp/__main__.py`、`scp/core.py`：CLI 与 Scrapy 运行入口。
 - `scp/work_schema.py`、`scp/export.py`、`scp/parts.py`：工作库迁移、发布库生成、分块计划与合并。
-- `scp/release.py`、`scp/release_workflow.py`：离线打包与恢复、手动发布流程。
+- `scp/release.py`、`scp/release_workflow.py`：离线打包、校验与恢复，以及发布流程代码。
 - `scp/scrapy_spider/`：目录和正文解析、Pipeline、重试策略。
 - `scp/fixtures/`、`docs/`：Room 契约 fixture 和维护文档。
 
 ## 许可
 
-见 [LICENSE](LICENSE)。
+- 发布数据来自 SCP 基金会中文维基，站点内容按 CC BY-SA 3.0 分发。[数据来源](https://scp-wiki-cn.wikidot.com/) · [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)
+- 爬虫代码采用 GNU GPL v3。[LICENSE](LICENSE)

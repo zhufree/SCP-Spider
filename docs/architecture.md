@@ -61,10 +61,9 @@
 
 ## 分块与发布
 
-正文分块归属在调度和导出时从活动 `catalog_entry` 与 `page_child` 计算。目录页采用最小活动类型，同类型多子类取字典序最前的子类。无独立目录归属的 offset/fragment 继承父页，多个活动根可达时优先取最低类型，同类型按根链接排序。其余进 `misc`。编号段、故事字母组和类型组由 `PARTS_VERSION` 约束。
+正文分块归属在调度和导出时从活动 `catalog_entry` 与 `page_child` 计算。目录页采用最小活动类型，同类型多子类取字典序最前的子类。无独立目录归属的 offset/fragment 继承父页，多个活动根可达时优先取最低类型，同类型按根链接排序。其余进 `library`。类型到分块的映射由 [`PARTS_VERSION=2` 契约](database.md#分块库)定义。
 
 同一只读导出快照产出目录与分块。发布按类型比较目录行数，并按块检查正文覆盖率。工作库用 `VACUUM INTO` 独立生成一致快照，跨次运行传递，不进入 Android 发布清单。
 
-- `db-YYYYMMDD-<run_number>` 是客户端发现用的普通 Release，含目录 gzip、`manifest.json` 和 `SHA256SUMS`。
-- `detail-parts` 是滚动 prerelease。稳定行摘要进入 gzip 文件名。相同块内容沿用已发布资产的实际哈希和导出 ID。
-- `work-state` 是续爬用的滚动 prerelease。每个压缩快照以单独描述文件作为上传完成标记。
+- `db-YYYYMMDD-<run_number>` 是客户端发现用的普通 Release，含 `manifest.json`、`SHA256SUMS`、目录 gzip 及此次全部达标的正文 gzip。稳定行摘要进入正文 gzip 文件名，每次发布随本次导出重新打包。
+- `work-state` 是预留的续爬快照发布渠道，目前尚未上传快照。每个本地压缩快照配有独立的描述文件。

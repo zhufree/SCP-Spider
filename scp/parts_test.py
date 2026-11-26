@@ -8,7 +8,7 @@ from unittest.mock import patch
 from export import export_release
 from parts import metadata, parts_merge, parts_plan
 from release import sha256
-from scrapy_spider.contract import catalog_part, page_owners, part_spec
+from scrapy_spider.contract import page_owners, part_spec
 from scrapy_spider.items import ScpBaseItem, ScpDetailItem
 from scrapy_spider.pipelines import upsert_category, upsert_detail
 from scrapy_spider.spiders.scp_spider import ScpDetailSpider, ScpOffsetSpider
@@ -23,26 +23,28 @@ def add_entry(source, link, scp_type, subtype="", body=None):
 
 
 class PartsTest(TestCase):
-    def test_partition_boundaries_and_types(self):
-        cases = [
-            ("/scp-001", 1, "", "scp-en-1"), ("/scp-1999", 1, "", "scp-en-1"),
-            ("/scp-2000", 1, "", "scp-en-2"), ("/scp-10000", 1, "", "scp-en-6"),
-            ("/scp-l12", 1, "", "scp-en-lost"), ("/scp-cn-4000", 2, "", "scp-cn-3"),
-            ("/tale", 7, "F", "tales-en-a-f"), ("/tale", 7, "G", "tales-en-g-l"),
-            ("/tale", 8, "R", "tales-cn-m-r"), ("/tale", 8, "0-9", "tales-cn-s-z"),
-            ("/other", 100, "", "misc"),
+    def test_fixed_part_contract(self):
+        parts = [
+            ("scp-en", "英文 SCP", [1]),
+            ("tales-cn", "中文故事", [8]),
+            ("scp-cn", "中文 SCP", [2]),
+            ("creative", "英文故事与其他创作", [3, 4, 5, 6, 7, 9, 10, 11, 12, 21, 22]),
+            ("library", "资料、竞赛与国际分部", [13, 14, 15, 16, 17, 18, 19, 20, 23, 24]),
         ]
-        for link, scp_type, subtype, expected in cases:
-            with self.subTest(link=link, scp_type=scp_type, subtype=subtype):
-                self.assertEqual(catalog_part(link, scp_type, subtype), expected)
-        for types, name in [
-            (range(3, 7), "scp-extra"), (range(9, 13), "canon-series"),
-            ((*range(13, 21), 24), "library"), ((21, 22), "wanderers"), ((23,), "international"),
-        ]:
-            self.assertTrue(all(catalog_part("/page", number, "") == name for number in types))
-        self.assertEqual(part_spec("scp-en-6")[1]["range"], {"first": 10000, "last": 11999})
-        with self.assertRaises(ValueError):
-            part_spec("../misc")
+        catalog = [(f"/page-{scp_type}", scp_type, "") for scp_type in range(1, 25)]
+        catalog.extend([("/scp-l12", 1, ""), ("/scp-10000", 1, ""), ("/child", 100, "")])
+        owners = page_owners(catalog, [])
+        for order, (part_id, label, types) in enumerate(parts):
+            with self.subTest(part_id=part_id):
+                self.assertEqual(part_spec(part_id), (order, {"label": label, "scp_types": types, "range": {}}))
+                self.assertEqual([scp_type for scp_type in range(1, 25)
+                                  if owners[f"/page-{scp_type}"][1] == part_id], types)
+        self.assertEqual(owners["/scp-l12"], owners["/scp-10000"])
+        self.assertEqual(owners["/scp-l12"], (1, "scp-en"))
+        self.assertNotIn("/child", owners)
+        for old_id in ("scp-en-1", "scp-en-lost", "tales-cn-a-f", "misc", "../library"):
+            with self.subTest(old_id=old_id), self.assertRaises(ValueError):
+                part_spec(old_id)
 
     def test_shared_child_and_nested_cycle_follow_min_type(self):
         entries = [("/scp-001", 7, "A"), ("/scp-001", 1, ""), ("/tale", 8, "M"),
@@ -51,8 +53,8 @@ class PartsTest(TestCase):
                  ("/nested", "/child"), ("/orphan", "/unowned")]
         owners = page_owners(entries, edges)
         self.assertEqual(owners, page_owners(reversed(entries), reversed(edges)))
-        self.assertEqual(owners["/same"], (8, "tales-cn-a-f"))
-        self.assertEqual(owners["/nested"], (1, "scp-en-1"))
+        self.assertEqual(owners["/same"], (8, "tales-cn"))
+        self.assertEqual(owners["/nested"], (1, "scp-en"))
         self.assertNotIn("/unowned", owners)
 
     def test_export_digest_merge_and_inventory(self):
@@ -68,23 +70,30 @@ class PartsTest(TestCase):
                 source.execute("UPDATE page SET fetch_status='gone' WHERE link='/scp-2000'")
                 upsert_detail(source, ScpDetailItem(link="/odd", fetch_status="not_found"), 0)
                 source.execute("INSERT INTO page_child VALUES ('/scp-001','/fragment:test',0)")
-            counts = {p["part_id"]: p for p in parts_plan(work)["parts"]}
-            self.assertEqual(counts["scp-en-1"]["coverage"], {"covered": 1, "expected": 3})
-            self.assertEqual(counts["scp-en-2"]["coverage"], {"covered": 0, "expected": 0})
-            self.assertEqual(counts["scp-en-1"]["payload_bytes"],
+            plan = parts_plan(work)
+            self.assertEqual(plan["parts_version"], 2)
+            self.assertEqual(plan["size_targets_bytes"], {"maximum": 209_715_200})
+            counts = {p["part_id"]: p for p in plan["parts"]}
+            self.assertEqual(list(counts), ["scp-en", "tales-cn", "scp-cn", "creative", "library"])
+            self.assertEqual(counts["scp-en"]["coverage"], {"covered": 1, "expected": 3})
+            self.assertEqual(counts["scp-cn"]["coverage"], {"covered": 0, "expected": 0})
+            self.assertEqual(counts["scp-en"]["payload_bytes"],
                              len("/scp-001<div>正文</div>中,tag".encode()) + 1)
-            self.assertEqual(counts["misc"]["rows"], 1)
+            self.assertEqual(counts["library"]["rows"], 1)
 
             full, merged = base / "full.db", base / "merged.db"
             first, second = base / "first", base / "second"
+            first.mkdir()
+            (first / "detail-misc.db").touch()
             export_release(work, base / "category.db", full, now=1, parts_dir=first, full_detail=True)
             export_release(work, base / "category2.db", base / "unused.db", now=1, parts_dir=second)
             self.assertFalse((base / "unused.db").exists())
+            self.assertEqual({path.name for path in first.glob("*.db")}, {f"detail-{part}.db" for part in counts})
             for path in first.glob("*.db"):
                 other = second / path.name
                 with closing(readonly(path)) as a, closing(readonly(other)) as b:
                     self.assertEqual(metadata(a)["content_digest"], metadata(b)["content_digest"])
-                    self.assertEqual(metadata(a)["part_count"], "3")
+                    self.assertEqual(metadata(a)["part_count"], "5")
                     self.assertEqual(a.execute("PRAGMA user_version").fetchone(), (0,))
                 self.assertNotEqual(sha256(path), sha256(other))
             self.assertEqual(parts_merge(first, merged), 2)
@@ -93,7 +102,7 @@ class PartsTest(TestCase):
                 self.assertEqual(a.execute(sql).fetchall(), b.execute(sql).fetchall())
                 self.assertEqual(metadata(a), metadata(b))
                 self.assertEqual(b.execute(sql).fetchone(), ("/odd", "null", 1, ""))
-            (first / "detail-misc.db").unlink()
+            (first / "detail-library.db").unlink()
             with self.assertRaisesRegex(ValueError, "complete export"):
                 parts_merge(first, merged)
             with closing(readonly(merged)) as b:
@@ -109,7 +118,7 @@ class PartsTest(TestCase):
             source.execute("UPDATE page SET next_check_at=1 WHERE link='/scp-2010'")
             source.execute("UPDATE page SET next_check_at=2 WHERE link='/scp-2000'")
             source.execute("UPDATE page SET next_check_at=100 WHERE link='/scp-001'")
-            spider = ScpDetailSpider(budget=1, parts="scp-en-2,scp-cn-1", types="1")
+            spider = ScpDetailSpider(budget=1, parts="scp-en,scp-cn", types="1")
             spider.work_connection = source
             with patch("scrapy_spider.spiders.scp_spider.time.time", return_value=10):
                 request, = spider.schedule_pages()
@@ -122,6 +131,7 @@ class PartsTest(TestCase):
         with closing(sqlite3.connect(":memory:")) as source:
             migrate_work(source, now=0)
             add_entry(source, "/scp-001", 1)
+            add_entry(source, "/cn-tale", 8, "0-9")
             add_entry(source, "/scp-cn-001", 2, body="old")
             source.execute("INSERT INTO page_child VALUES ('/scp-cn-001','/fragment:cn',0)")
             source.execute("UPDATE page SET next_check_at=0 WHERE link='/scp-cn-001'")
@@ -131,12 +141,15 @@ class PartsTest(TestCase):
                 spider.work_connection = source
             with patch("scrapy_spider.spiders.scp_spider.time.time", return_value=10):
                 self.assertEqual([r.meta["link"] for r in detail.schedule_pages()], ["/scp-001"])
-                self.assertEqual(detail.stats_counts["auto_part"], "scp-en-1")
+                self.assertEqual(detail.stats_counts["auto_part"], "scp-en")
                 self.assertEqual([r.meta["link"] for r in offset.schedule_pages()], ["/fragment:cn"])
-                self.assertEqual(offset.stats_counts["auto_part"], "scp-cn-1")
+                self.assertEqual(offset.stats_counts["auto_part"], "scp-cn")
                 upsert_detail(source, ScpDetailItem(link="/scp-001", detail="new"), 0)
+                self.assertEqual([r.meta["link"] for r in detail.schedule_pages()], ["/cn-tale"])
+                self.assertEqual(detail.stats_counts["auto_part"], "tales-cn")
+                upsert_detail(source, ScpDetailItem(link="/cn-tale", detail="new"), 0)
                 self.assertTrue(list(detail.schedule_pages()))
-                self.assertEqual(detail.stats_counts["auto_part"], "scp-cn-1")
+                self.assertEqual(detail.stats_counts["auto_part"], "scp-cn")
                 upsert_detail(source, ScpDetailItem(link="/fragment:cn", kind="child", fetch_status="not_found"), 0)
                 self.assertEqual([r.meta["link"] for r in detail.schedule_pages()], ["/scp-cn-001"])
                 self.assertIsNone(detail.stats_counts["auto_part"])

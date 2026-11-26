@@ -8,10 +8,10 @@ import sqlite3
 import tempfile
 
 if __package__:
-    from .scrapy_spider.contract import PARTS_VERSION, catalog_part, page_owners, part_spec
+    from .scrapy_spider.contract import PART_IDS, PART_SIZE_LIMIT, PARTS_VERSION, UNOWNED_PART, page_owners, part_spec
     from .work_schema import readonly
 else:
-    from scrapy_spider.contract import PARTS_VERSION, catalog_part, page_owners, part_spec
+    from scrapy_spider.contract import PART_IDS, PART_SIZE_LIMIT, PARTS_VERSION, UNOWNED_PART, page_owners, part_spec
     from work_schema import readonly
 
 
@@ -19,6 +19,7 @@ DETAIL_QUERY = """SELECT link, detail, detail='null', tags FROM page
     WHERE detail IS NOT NULL AND fetch_status != 'gone'"""
 COMMON_META = ("contract_version", "export_id", "exported_at", "source_run_id")
 MIN_COVERAGE = 95
+UNOWNED = (None, UNOWNED_PART)
 
 
 def json_data(value):
@@ -53,31 +54,26 @@ def page_inventory(source):
 def plan_parts(source, owners):
     expected, covered, sizes = Counter(), Counter(), Counter()
     for link, (_, available) in page_inventory(source).items():
-        part_id = owners.get(link, (None, "misc"))[1]
+        part_id = owners.get(link, UNOWNED)[1]
         expected[part_id] += 1
         covered[part_id] += available
     for link, size in source.execute("""
         SELECT link, length(CAST(link AS BLOB)) + length(CAST(detail AS BLOB))
             + coalesce(length(CAST(tags AS BLOB)), 0) + 1
         FROM page WHERE detail IS NOT NULL AND fetch_status != 'gone'"""):
-        sizes[owners.get(link, (None, "misc"))[1]] += size
-    # Previously assigned catalog ranges can publish an empty snapshot after removal.
-    known = {catalog_part(link, scp_type, subtype) for link, scp_type, subtype in source.execute(
-        "SELECT link, scp_type, sub_scp_type FROM catalog_entry WHERE scp_type != 100")}
+        sizes[owners.get(link, UNOWNED)[1]] += size
     return [{
         "part_id": part_id, **part_spec(part_id)[1],
         "coverage": {"covered": covered[part_id], "expected": expected[part_id]},
         "rows": covered[part_id], "payload_bytes": sizes[part_id],
-    } for part_id in sorted(known | expected.keys() or {"misc"}, key=lambda name: part_spec(name)[0])]
+    } for part_id in PART_IDS]
 
 
 def parts_plan(work):
     with closing(readonly(work)) as source:
         source.execute("BEGIN")
-        return {"parts_version": PARTS_VERSION, "size_targets_bytes": {
-            "merge_below": 20_000_000, "target_min": 60_000_000,
-            "target_max": 120_000_000, "maximum": 200_000_000,
-        }, "parts": plan_parts(source, ownership(source))}
+        return {"parts_version": PARTS_VERSION, "size_targets_bytes": {"maximum": PART_SIZE_LIMIT},
+                "parts": plan_parts(source, ownership(source))}
 
 
 def parse_parts(value):
@@ -104,13 +100,13 @@ def filter_candidates(source, eligible, parts, types, children_only):
     owners = ownership(source)
 
     def in_types(link, kind):
-        return (types is None or owners.get(link, (None, "misc"))[0] in types
+        return (types is None or owners.get(link, UNOWNED)[0] in types
                 or (kind == "child" and 100 in types))
 
     auto_part = None
     if parts == "auto":
         incomplete = {
-            owners.get(link, (None, "misc"))[1]
+            owners.get(link, UNOWNED)[1]
             for link, (kind, available) in page_inventory(source).items()
             if not available and (not children_only or kind == "child") and in_types(link, kind)
         }
@@ -118,7 +114,7 @@ def filter_candidates(source, eligible, parts, types, children_only):
         parts = {auto_part} if auto_part else None
     return [
         (link, kind, priority) for link, kind, priority in eligible
-        if in_types(link, kind) and (parts is None or owners.get(link, (None, "misc"))[1] in parts)
+        if in_types(link, kind) and (parts is None or owners.get(link, UNOWNED)[1] in parts)
     ], auto_part
 
 
@@ -136,7 +132,7 @@ def part_metadata(connection, verify_digest=True):
         rows = int(meta["rows"])
         coverage = json.loads(meta["coverage"])
         if (json.loads(meta["range"]) != spec["range"] or json.loads(meta["scp_types"]) != spec["scp_types"]
-                or meta["label"] != spec["label"] or int(meta["part_count"]) < 1
+                or meta["label"] != spec["label"] or int(meta["part_count"]) != len(PART_IDS)
                 or set(coverage) != {"covered", "expected"}
                 or any(type(value) is not int for value in coverage.values())
                 or not 0 <= rows == coverage["covered"] <= coverage["expected"]):
