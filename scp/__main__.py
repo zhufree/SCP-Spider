@@ -55,6 +55,10 @@ def main(argv=None):
     verify = commands.add_parser("release-verify")
     verify.add_argument("--directory", required=True)
     verify.add_argument("--work-descriptor")
+    sync = commands.add_parser("r2-sync", allow_abbrev=False)
+    sync.add_argument("--directory", required=True)
+    sync.add_argument("--dry-run", action="store_true")
+    sync.add_argument("--allow-older", action="store_true")
     restore = commands.add_parser("work-restore")
     restore.add_argument("--work", default=WORK_DB_NAME)
     restore.add_argument("--descriptor")
@@ -95,6 +99,12 @@ def execute(args):
             print(json.dumps(parts_plan(args.work), ensure_ascii=False, indent=2))
         else:
             print(json.dumps({"rows": parts_merge(args.parts_dir, args.detail)}))
+        return 0
+    if args.command == "r2-sync":
+        from .r2_sync import r2_sync
+
+        result = r2_sync(args.directory, dry_run=args.dry_run, allow_older=args.allow_older)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.command in ("release-check", "release-pack", "release-verify", "work-restore", "work-prune"):
         from .release import release_check, release_pack, release_verify, work_prune, work_restore

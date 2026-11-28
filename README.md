@@ -50,6 +50,7 @@ python -m scp export
 | `export` | 从同一快照导出目录和正文，`--parts-dir DIR` 导出固定 5 个正文块，`--full-detail` 可同时生成整库 |
 | `parts-plan` / `parts-merge` | 统计分块覆盖率与载荷字节，或将同批分块合并成整库 |
 | `release-check` / `release-pack` / `release-verify` | 检查目录降幅与块覆盖率，打包并验证清单和资产 |
+| `r2-sync` | 将打包目录中的发布文件同步到 Cloudflare R2，并更新固定清单 |
 | `work-restore` / `work-prune` | 校验并恢复工作快照，或清理较早的运行统计 |
 | `test` | 抓一页目录作在线调试；默认只用内存，不是离线测试 |
 
@@ -90,7 +91,21 @@ python -m scp export
 
 在 App 内下载时，App 按清单校验并自动合并正文块。手动下载的单块不能作为整库导入。覆盖率低于 95% 的块暂缓发布，App 保留已安装数据。[Android 数据使用说明](docs/android.md)
 
-目前由维护者在本机打包和发布，仓库没有可运行的 GitHub Actions 发版工作流，续爬用 `work-state` 快照尚未上传。[本地打包与恢复命令](docs/operations.md)
+文件名中的 `<摘要>` 是正文内容摘要（清单 `content_digest` 的前 12 位）。校验下载文件用清单或 `SHA256SUMS` 中的 SHA-256。
+
+数据约半年发布一次，由维护者在本机分两步发布：先发布 GitHub Release，再同步到 R2。App 优先从 R2 下载。
+
+```bash
+python -m scp r2-sync --directory /tmp/scp-release/packed --dry-run
+python -m scp r2-sync --directory /tmp/scp-release/packed
+```
+
+| 来源 | 最新清单（固定链接） | 版本文件 |
+| --- | --- | --- |
+| Cloudflare R2 | <https://scp-data.zhufree.fun/latest/manifest.json> | `https://scp-data.zhufree.fun/<tag>/<资产名>` |
+| GitHub Release | <https://github.com/zhufree/SCP-Spider/releases/latest/download/manifest.json> | `https://github.com/zhufree/SCP-Spider/releases/download/<tag>/<资产名>` |
+
+[打包、发布与恢复命令](docs/operations.md)
 
 ## 离线测试
 
@@ -106,6 +121,7 @@ python -m unittest discover -p '*_test.py'
 - `scp/__main__.py`、`scp/core.py`：CLI 与 Scrapy 运行入口。
 - `scp/work_schema.py`、`scp/export.py`、`scp/parts.py`：工作库迁移、发布库生成、分块计划与合并。
 - `scp/release.py`、`scp/release_workflow.py`：离线打包、校验与恢复，以及发布流程代码。
+- `scp/r2_sync.py`：发布文件到 R2 的同步与公开地址核对。
 - `scp/scrapy_spider/`：目录和正文解析、Pipeline、重试策略。
 - `scp/fixtures/`、`docs/`：Room 契约 fixture 和维护文档。
 

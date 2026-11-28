@@ -104,3 +104,8 @@ venv.bak/
 # mypy
 .mypy_cache/
 *.db
+
+# Cloudflare / Wrangler 本地凭据与缓存
+.wrangler/
+.dev.vars*
+.env.*

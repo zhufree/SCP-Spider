@@ -73,7 +73,7 @@ python -m scp parts-merge --parts-dir "$r/parts" --detail "$r/merged.db"
 
 ## 恢复工作库与本地续爬
 
-`work-state` 续爬快照尚未上传。若手头有本地快照，将 `work-state-<run_id>.json` 和它列出的全部 gzip 或分段放在同一目录。暂停本地爬虫后，从仓库根目录执行：
+将本地快照的 `work-state-<run_id>.json` 和它列出的全部 gzip 或分段放在同一目录。暂停本地爬虫后，从仓库根目录执行：
 
 ```bash
 python -m scp work-restore --work /tmp/scp-release/work.db \
@@ -87,8 +87,55 @@ python -m scp work-prune --work /tmp/scp-release/work.db
 
 本地续爬使用现有工作库或已验证的快照。抓取结束后核对 `crawl_run.finished_at` 和退出码，可用 `release-pack --work-only` 生成本地备份，再用 `release-verify` 校验。工作副本若因强制结束而仍有未完成运行，改从已验证快照恢复后继续。
 
-## 本地打包与手动发布
+## 手动发布
 
-首个公开版 `db-20261126-1` 在本机手动完成。仓库目前没有可运行的 GitHub Actions 发版工作流。[首个公开 Release](https://github.com/zhufree/SCP-Spider/releases/tag/db-20261126-1)
+数据约半年发布一次，由维护者在本机操作。按上文打包且 `release-verify` 通过后，依次发布到 GitHub 和 R2。续爬快照 `scp_work-*.db.gz` 和 `work-state-*.json` 只保存在本地备份中。
 
-本地 `release-verify` 通过后，把 `manifest.json`、`SHA256SUMS` 和 `assets` 列出的 gzip 上传到同一个 `db-YYYYMMDD-N` 草稿。逐个核对远端文件后再公开。续爬快照及其描述文件单独保存在本地备份中。
+### 1. GitHub Release
+
+用包内清单的 tag 和提交创建草稿，只附上清单、校验和及所列资产。
+
+```bash
+python - "$r/packed" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+pack = Path(sys.argv[1]).resolve()
+manifest = json.loads((pack / "manifest.json").read_bytes())
+names = ["manifest.json", "SHA256SUMS", *(asset["name"] for asset in manifest["assets"])]
+subprocess.run([
+    "gh", "release", "create", manifest["tag"], "--draft", "--target", manifest["git_sha"],
+    "--title", manifest["tag"], "--notes", "数据来源：SCP 基金会中文维基，按 CC BY-SA 3.0 分发。",
+    *(str(pack / name) for name in names),
+], check=True)
+PY
+```
+
+核对远端文件后公开草稿并设为 latest，例如 `gh release edit db-20261127-2 --draft=false --latest`。
+
+### 2. 同步 R2
+
+需要本机的 `npx wrangler` 已登录且有桶 `scp-data` 的写权限。
+
+```bash
+python -m scp r2-sync --directory "$r/packed" --dry-run
+python -m scp r2-sync --directory "$r/packed"
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| `--directory DIR` | `release-pack` 的输出目录，必填 |
+| `--dry-run` | 校验本地包并下载核对公开对象，列出需要上传的键，不写入 R2 |
+| `--allow-older` | 允许用较旧的版本替换 latest |
+
+命令先运行 `release-verify`，再同步清单资产、`SHA256SUMS` 和 `manifest.json` 到 `<tag>/`（`immutable`）。下载核对大小和 SHA-256 全部通过后才更新并复核 `latest/manifest.json`（`no-cache`）。同一 checkout 的同步串行执行；由维护者在本机完成一次发布后再开始下一次。
+
+版本目录同步失败时，latest 保持原值。用原打包目录重跑会跳过已核对一致的对象。若 CDN 仍返回旧内容或 404，等缓存过期或清除对应 URL 的缓存后重跑。latest 复核失败时可用同一目录重跑确认结果。已发布 tag 的清单发生变化时，需用新 tag 打包。
+
+### 固定链接与文件名
+
+- R2 最新清单：<https://scp-data.zhufree.fun/latest/manifest.json>。资产地址为 `https://scp-data.zhufree.fun/<tag>/<资产名>`，`<tag>` 取清单顶层 `tag`。
+- GitHub 最新清单：<https://github.com/zhufree/SCP-Spider/releases/latest/download/manifest.json>。资产地址为 `https://github.com/zhufree/SCP-Spider/releases/download/<tag>/<资产名>`。
+- 正文块名 `detail-<ID>-<摘要>.db.gz` 的后缀是内容摘要，即清单 `content_digest` 的前 12 位，不是 gzip 文件的 SHA-256。下载校验用 `assets[].sha256` 或 `SHA256SUMS`。

@@ -36,7 +36,7 @@ Android 升级时可以统一规范化查询两端，或在 Room 一次性迁移
 
 ## Release 与正文分块契约
 
-App 从固定地址读取最新 [manifest.json](https://github.com/zhufree/SCP-Spider/releases/latest/download/manifest.json)。目录和正文都在清单顶层 `tag` 指定的 `db-YYYYMMDD-N` Release。验证每个 `assets[].release_tag` 等于 `tag`，再与 `name` 拼接同仓库 HTTPS 下载地址。清单上限 64 KiB，压缩目录上限 50 MB。重定向允许的 GitHub 资源域名待确认。
+App 优先读取 R2 最新清单 <https://scp-data.zhufree.fun/latest/manifest.json>，资产从 `https://scp-data.zhufree.fun/<tag>/<name>` 下载。GitHub 备用清单为 <https://github.com/zhufree/SCP-Spider/releases/latest/download/manifest.json>，资产路径为 `https://github.com/zhufree/SCP-Spider/releases/download/<tag>/<name>`。使用该来源清单的顶层 `tag` 和资产 `name`，并验证每个 `assets[].release_tag` 等于 `tag`。清单上限 64 KiB，压缩目录上限 50 MB。
 
 App 按清单下载并自动合并正文块。手动导入需要完整正文库 `scp_detail_v2.db`，单个正文块不能作为整库导入。
 
