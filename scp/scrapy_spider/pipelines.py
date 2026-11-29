@@ -13,6 +13,7 @@ from .contract import source_for, valid_subtype
 from .items import ScpBaseItem, ScpDetailItem
 from .links import canonical_link, child_links
 from .page_meta import parse_created_at, split_tags
+from .spiders.constants import ADDON_TAG_SOURCE
 
 logger = logging.getLogger(__name__)
 
@@ -36,17 +37,21 @@ def upsert_category(connection, item, run_id, now):
         raise ValueError(f"Invalid subtype for {scp_type}: {subtype!r}")
     source = item.get("source") or source_for(link, scp_type)
     created = item.get("created_time")
+    # Tag candidates become visible at catalog close. Report metadata takes priority.
+    removed_at = now if source == ADDON_TAG_SOURCE else None
     connection.execute("""INSERT INTO catalog_entry(link, scp_type, sub_scp_type, title, author,
-        created_time, created_at, sort_key, source, first_seen_run, last_seen_run)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_time, created_at, sort_key, source, first_seen_run, last_seen_run, removed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(link, scp_type, sub_scp_type) DO UPDATE SET
           title=excluded.title, author=excluded.author, created_time=excluded.created_time,
           created_at=excluded.created_at, sort_key=excluded.sort_key, source=excluded.source,
-          last_seen_run=excluded.last_seen_run, removed_at=NULL
-        WHERE catalog_entry.last_seen_run != excluded.last_seen_run
-           OR excluded.sort_key < catalog_entry.sort_key""",
+          last_seen_run=excluded.last_seen_run,
+          removed_at=CASE WHEN excluded.removed_at IS NULL THEN NULL ELSE catalog_entry.removed_at END
+        WHERE (excluded.removed_at IS NULL OR catalog_entry.source=excluded.source)
+          AND (catalog_entry.last_seen_run != excluded.last_seen_run
+               OR excluded.sort_key < catalog_entry.sort_key)""",
         (link, scp_type, subtype, item["title"], item.get("author"),
-         created, parse_created_at(created), item["index"], source, run_id, run_id))
+         created, parse_created_at(created), item["index"], source, run_id, run_id, removed_at))
     ensure_page(connection, link, "child" if scp_type == 100 else "article", now)
     connection.execute("""INSERT INTO catalog_membership(entry_id, source, last_seen_run)
         SELECT id, ?, ? FROM catalog_entry WHERE link=? AND scp_type=? AND sub_scp_type=?

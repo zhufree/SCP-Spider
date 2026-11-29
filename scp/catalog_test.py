@@ -9,8 +9,10 @@ from unittest import TestCase
 from scrapy import Request
 from scrapy.http import HtmlResponse
 
+from export import _catalog_rows
 from scrapy_spider.catalog import finish_sources
 from scrapy_spider.pipelines import ScpSpiderPipeline, upsert_category
+from scrapy_spider.spiders.constants import ADDON_TAG_SOURCE
 from scrapy_spider.spiders.parse_test import INTL_HTML
 from scrapy_spider.spiders.scp_spider import ScpListSpider, ScpSinglePageSpider
 from work_schema import migrate_work
@@ -42,12 +44,60 @@ class CatalogTest(TestCase):
         single_seeds = list(single.start_requests())
         self.assertEqual(len(main_seeds), len(main.sources))
         self.assertEqual(len(single_seeds), len(single.sources))
-        self.assertEqual(len(main_seeds), 50)
+        self.assertEqual(len(main_seeds), 51)
         self.assertEqual(len(single_seeds), 28)
         self.assertEqual({state.scp_type for state in single.sources.values()}, {14, 15, 16, 24})
         self.assertEqual(set(single.sources), {source for source, state in main.sources.items()
                                                if state.scp_type in (14, 15, 16, 24)})
         self.assertEqual([request.url for request in main_seeds[-28:]], [request.url for request in single_seeds])
+
+    def test_addon_tag_paginates_and_defers_to_existing_catalog_entries(self):
+        first = (FIXTURES / 'addon-tag.html').read_text(encoding='utf-8')
+        second = """<div id="page-content"><div class="list-pages-box"><ol>
+          <li><a href="/b-tag-only">第二页</a></li>
+        </ol><div class="pager">page 2 of 2</div></div></div>"""
+        reports_source = '/incident-reports-eye-witness-interviews-and-personal-logs'
+        reports = """<div id="page-content">
+          <div id="wiki-tab-0-0"><div class="list-pages-box"><ul>
+            <li><a href="/listed-report">现有报告</a></li>
+          </ul></div></div>
+          <div id="wiki-tab-0-1"></div><div id="wiki-tab-0-2"></div><div id="wiki-tab-0-3"></div>
+          <div id="wiki-tab-0-4"><div class="list-pages-box"><ul>
+            <li><a href="/z-listed-addon">目录标题</a></li>
+          </ul></div></div>
+        </div>"""
+        for run in (1, 2, 3):
+            with self.subTest(run=run):
+                spider = ScpListSpider()
+                follow, = self.parse(spider, spider.catalog_request(ADDON_TAG_SOURCE), run, first)
+                self.assertEqual(follow.meta['path'], ADDON_TAG_SOURCE + '/p/2')
+                self.assertEqual(follow.meta['source'], ADDON_TAG_SOURCE)
+                self.assertEqual(self.parse(spider, follow, run, second, status=503 if run > 1 else 200), [])
+                if run < 3:
+                    self.parse(spider, spider.catalog_request(reports_source), run, reports,
+                               status=503 if run == 2 else 200)
+                numbered = ''.join(f'<li><a href="/scp-{number}">SCP-{number}</a></li>'
+                                   for number in range(173, 182))
+                if run < 3:
+                    numbered += '<li><a href="/scp-902">SCP-902</a></li>'
+                # The complete series crawl drops SCP-902 in run 3, while the tag crawl is partial.
+                self.parse(spider, spider.catalog_request('/scp-series'), run,
+                           f'<div id="page-content"><ul>{numbered}</ul></div>')
+                finish_sources(self.work, spider.sources, run, now=run)
+                self.assertEqual(self.work.execute("""SELECT scp_type, expected_pages, fetched_pages,
+                    item_count, complete FROM catalog_source WHERE source=?""", (ADDON_TAG_SOURCE,)).fetchone(),
+                    (13, 2, 2, 5, 1) if run == 1 else (13, 2, 1, 4, 0))
+                type13 = [(index, link, title, subtype) for index, title, link, scp_type, _, _, subtype
+                          in _catalog_rows(self.work) if scp_type == 13]
+                expected = [
+                    (0, '/listed-report', '现有报告', 'lab_record'),
+                    (1, '/z-listed-addon', '目录标题', 'addon'),
+                    (2, '/a-tag-only', '标签新增', 'addon'),
+                    (3, '/b-tag-only', '第二页', 'addon'),
+                ]
+                if run == 3:
+                    expected.append((4, '/scp-902', '已有 SCP', 'addon'))
+                self.assertEqual(type13, expected)
 
     def test_single_page_and_pager_parse_the_same_in_both_spiders(self):
         body = '<div id="page-title">短篇故事</div><div id="page-content"><div class="pager">Page 1 of 2</div></div>'

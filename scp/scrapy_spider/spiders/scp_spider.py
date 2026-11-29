@@ -17,6 +17,7 @@ from ..contract import valid_subtype
 from ..links import canonical_link, document_pager_totals, page_number
 from ..page_meta import parse_rating
 from .constants import (
+    ADDON_TAG_SOURCE,
     CN_SERIES_PROBE_MAX,
     DATA_TYPE,
     HEADERS,
@@ -33,6 +34,7 @@ from .parse import (
     INTERNATIONAL_ROW_STRIDE,
     INTERNATIONAL_SERIES_INDEX,
     document_of,
+    parse_addon_tag_html,
     parse_html,
     parse_international_index,
 )
@@ -90,6 +92,8 @@ def international_index_kind(path):
 
 def get_type_by_url(url):
     path = catalog_path(url)
+    if path == ADDON_TAG_SOURCE:
+        return DATA_TYPE["reports-interviews-and-logs"]
     if path in _LIBRARY_PATHS:
         return DATA_TYPE["library-single-page"]
     if path in _INFO_PATHS:
@@ -205,6 +209,9 @@ class CatalogSpider(scrapy.Spider):
                     yield self.catalog_request(next_path, source, international_index=international_index)
 
     def parse_entries(self, document, path, scp_type):
+        if catalog_path(path) == ADDON_TAG_SOURCE:
+            yield from parse_addon_tag_html(document)
+            return
         number = page_number(path)
         if scp_type not in _SINGLE_PAGE_TYPES:
             yield from parse_html(document, scp_type, number)

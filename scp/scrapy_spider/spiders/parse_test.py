@@ -120,6 +120,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(links, ["/scp-1000", "/scp-1800", "/scp-1900"])
         self.assertEqual(items[0]["index"], 1000)
 
+    def test_series_only_unwraps_matching_numbered_warning_links(self):
+        fixture = Path(__file__).resolve().parents[2] / "fixtures" / "scp-series-warnings.html"
+        items = parse_html(fixture.read_text(encoding="utf-8"), DATA_TYPE["scp-series"])
+        self.assertEqual([(row["link"], row["index"], row["title"]) for row in items], [
+            ("/scp-902", 902, "SCP-902 - 急死我了"),
+            ("/scp-1231", 1231, "SCP-1231 - 警告后查看"),
+        ])
+
     def test_lost_and_cn_series(self):
         lost = parse_html(LOST_HTML, DATA_TYPE["scp-series"])
         self.assertEqual([item["link"] for item in lost], ["/scp-l001"])

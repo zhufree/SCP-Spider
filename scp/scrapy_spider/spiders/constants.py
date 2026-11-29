@@ -6,6 +6,7 @@ HEADERS = {
 }
 
 URL_BASE = "https://scp-wiki-cn.wikidot.com"
+ADDON_TAG_SOURCE = "/system:page-tags/tag/%E8%A1%A5%E5%85%85%E6%9D%90%E6%96%99"
 
 # Stop probing further series pages after this many, even if none 404.
 SERIES_PROBE_MAX = 30
@@ -57,6 +58,7 @@ LIST_SEED_URLS = [
     f"{URL_BASE}/series-archive",
     f"{URL_BASE}/series-archive-cn",
     f"{URL_BASE}/incident-reports-eye-witness-interviews-and-personal-logs",
+    f"{URL_BASE}{ADDON_TAG_SOURCE}",
     f"{URL_BASE}/scp-artwork-hub",
     f"{URL_BASE}/goi-formats",
     f"{URL_BASE}/contest-archive",

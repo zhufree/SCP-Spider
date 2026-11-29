@@ -6,7 +6,7 @@
 
 ## 各 Spider
 
-- `main` 在同一个 Scrapy 进程和 `crawl_run` 中同步 22 个列表及系列来源和 28 个资料页来源。编号系列向后探测；未曾成功抓到的下一系列返回 404 可以结束探测，曾抓到的系列页 404 则使来源不完整。英文上限 30 组、中文上限 20 组；触顶也报告异常。
+- `main` 在同一个 Scrapy 进程和 `crawl_run` 中同步 23 个列表、系列及标签来源和 28 个资料页来源。编号系列向后探测。未曾成功抓到的下一系列返回 404 时结束探测，曾抓到的系列页 404 则使来源不完整。英文上限 30 组、中文上限 20 组，触顶也报告异常。
 - `single` 用于单独补抓 28 个资料页来源。两条命令共用资料页解析，每个独立 URL（含 `/p/N`）保存为一行。
 - `detail` 先读取一次 Wikidot 的变更 Feed，页面优先级为到期的 `pending`、Feed 标记的变更、常规到期复查；同层按到期时间和链接排序。Feed 检查点和未消化标记存于工作库 `meta`。只有 Feed 覆盖上次检查点时才批量提早复查，窗口断档、首次或失败时使用常规调度，已确认的变更保留到页面处理。
 - `page_child` 按父页保存子页及顺序。入库时只有正文与标签的哈希变化才重新发现子页。 `offset` 从已知子页中补到期且缺少有效正文的页面，也能补关系存在但页面记录缺失的子页。已有正文的子页由 `detail` 定期复查。
@@ -30,7 +30,7 @@
 | 10 | `canon-hub-cn` | `/canon-hub-cn` | main |
 | 11 | `series-archive` | `/series-archive` | main |
 | 12 | `series-archive-cn` | `/series-archive-cn` | main |
-| 13 | `reports-interviews-and-logs` | `/incident-reports-eye-witness-interviews-and-personal-logs` | main |
+| 13 | `reports-interviews-and-logs` | `/incident-reports-eye-witness-interviews-and-personal-logs`、[补充材料标签列表](https://scp-wiki-cn.wikidot.com/system:page-tags/tag/%E8%A1%A5%E5%85%85%E6%9D%90%E6%96%99) | main |
 | 14 | `log-of-anomalous-page-cn` | `/log-of-anomalous-items-cn` | main / single |
 | 15 | `short-story` | `/short-stories` | main / single |
 | 16 | `library-single-page` | `LIBRARY_PAGE` 中的页面 | main / single |
@@ -53,6 +53,8 @@
 - 类型 11 从 `/series-archive` 读取日期列表和专标签系列卡片的标题链接。两页的重复链接按规范化路径合并。目录结算时从 [旧条目清单](../scp/legacy/type11_legacy.json) 加入 `legacy` 成员，现站仍列出的同链接取现站标题和排序。
 - 类型 23 的国际总目录直接收录内嵌列表。独立编号索引 `/scp-series-<分部代码>[-N]` 在同一来源下展开为编号条目。`/joke-scps-jp` 展开为 `日本分部-joke`，日本已解明索引 `/scp-jp-ex` 展开为 `日本分部-other`。两者的标题取列表整行文字。日本已解明索引会跳过 Wikidot 标为 `newpage` 的未建链接。索引链接本身从目录中省略。每个索引页都计入来源的预期页数和实际页数。
 - 编号、搞笑和已解明目录的列表解析接受无前导斜杠的单段站内页名，例如 `scp-cn-1064`，入库链接仍使用根路径形式。
+- 英文编号目录中，`/数字-warning` 与列表行开头的 SCP 编号一致时，取 `/scp-数字` 为链接，并保留整行标题。
+- 补充材料标签列表是独立分页来源。报告目录已有的 `addon` 行共享标签来源成员资格，沿用报告目录的标题和排序。其余标签候选在来源结算后补入 `addon`，前提是该链接没有其他活动目录条目。新增行排在报告目录条目之后，按规范化链接排序。
 - 国际目录把站点标签 `德语分部` 映射成 Android 已用的 `德国分部`，其余分部沿用站点标签。
 - 仍遵守 robots.txt，同域并发为 2，开启 AutoThrottle；429/503 的 `Retry-After` 对对应下载 slot 生效，重试仍受次数和请求预算限制。
 - Pipeline 使用单个连接，每个 item 单独 SAVEPOINT，每 200 条或 5 秒提交；单条失败不残留半条数据。运行结束写入 `crawl_run`。目录的 `stats_json.catalog_sources` 包含本轮全部来源及各自的完整性，`catalog_anomalies` 记录异常原因。

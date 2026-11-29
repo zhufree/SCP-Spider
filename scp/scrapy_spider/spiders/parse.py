@@ -32,6 +32,10 @@ CONTEST_HINT = re.compile(r"竞赛|contest", re.I)
 SKIP_PATH_PREFIXES = ("/system:", "/forum", "/javascript")
 BARE_PAGE_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]*", re.I | re.ASCII)
 INTERNATIONAL_SERIES_INDEX = re.compile(r"/scp-series-([a-z]{2,})(?:-\d+)?")
+SERIES_WARNING_LINK = re.compile(r"/([0-9]+)-warning")
+SERIES_ROW_NUMBER = re.compile(r"^SCP-([0-9]+)(?=$|[\s:：])", re.I)
+REPORT_PAGE_STRIDE = 100000
+ADDON_TAG_SORT_KEY = (MAX_EXTRA_PAGES + 1) * REPORT_PAGE_STRIDE
 # Reserve space at each international hub row for its index pages and entries.
 INTERNATIONAL_INDEX_PAGE_SIZE = 10000
 INTERNATIONAL_ROW_STRIDE = MAX_EXTRA_PAGES * INTERNATIONAL_INDEX_PAGE_SIZE
@@ -106,11 +110,18 @@ def _catalog_page_link(href):
 
 
 def parse_series_html(pq_doc, scp_type):
-    """Keep numbered (and lost-series) entries. Header and warning links are skipped."""
+    """Keep numbered and lost-series entries, including matching warning links."""
     items = []
     seen = set()
     for anchor in pq_doc("#page-content ul li a").items():
         link = _catalog_page_link(anchor.attr("href"))
+        title = anchor.closest("li").text()
+        if scp_type == DATA_TYPE["scp-series"]:
+            warning = SERIES_WARNING_LINK.fullmatch(link)
+            if warning:
+                number = SERIES_ROW_NUMBER.match(title)
+                if number and number[1] == warning[1]:
+                    link = f"/scp-{warning[1]}"
         index = series_index(link, scp_type)
         if index is None:
             if link:
@@ -119,7 +130,7 @@ def parse_series_html(pq_doc, scp_type):
         if link in seen:
             continue
         seen.add(link)
-        row = _item(anchor.closest("li").text(), link, scp_type, index)
+        row = _item(title, link, scp_type, index)
         if row is not None:
             items.append(row)
     return items
@@ -179,10 +190,23 @@ def parse_report_html(pq_doc, page_index=1):
         for li in tab(".list-pages-box > ul > li, .list-pages-box>ul>li").items():
             link = li("a").attr("href")
             item = _item(li("a").text() or li.text(), link, DATA_TYPE["reports-interviews-and-logs"],
-                         page_index * 100000 + local, sub_type)
+                         page_index * REPORT_PAGE_STRIDE + local, sub_type)
             local += 1
             if item is not None:
                 items.append(item)
+    return items
+
+
+def parse_addon_tag_html(document):
+    items = []
+    listing = document("#page-content .list-pages-box").eq(0)
+    for anchor in listing.children("ol, ul").children("li").children("a").items():
+        item = _item(anchor.text(), _catalog_page_link(anchor.attr("href")),
+                     DATA_TYPE["reports-interviews-and-logs"], ADDON_TAG_SORT_KEY, "addon")
+        if item is not None:
+            items.append(item)
+    if not items:
+        raise ValueError("No addon tag entries")
     return items
 
 

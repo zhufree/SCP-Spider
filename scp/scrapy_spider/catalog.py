@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from .links import canonical_link
+from .spiders.constants import ADDON_TAG_SOURCE
 
 
 TYPE11_SOURCE = "/series-archive"
@@ -105,4 +106,13 @@ def finish_sources(connection, sources, run_id, now, interrupted=False):
     if sources:
         connection.execute("""UPDATE catalog_entry SET removed_at=? WHERE removed_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM catalog_membership WHERE entry_id=catalog_entry.id AND removed_at IS NULL)""", (now,))
+        # Keep tag memberships for completeness checks even when a curated entry covers the page.
+        connection.execute("""UPDATE catalog_entry AS addon SET removed_at=CASE
+            WHEN EXISTS (SELECT 1 FROM catalog_membership AS curated
+                WHERE curated.entry_id=addon.id AND curated.source!=? AND curated.removed_at IS NULL)
+              OR NOT EXISTS (SELECT 1 FROM catalog_entry AS other
+                WHERE other.link=addon.link AND other.id!=addon.id AND other.removed_at IS NULL)
+            THEN NULL ELSE coalesce(addon.removed_at, ?) END
+            WHERE addon.id IN (SELECT entry_id FROM catalog_membership
+                WHERE source=? AND removed_at IS NULL)""", (ADDON_TAG_SOURCE, now, ADDON_TAG_SOURCE))
     return anomalies
